@@ -1,5 +1,6 @@
-// Money flow (views.money_flow): where the traded money went. EGX doesn't say who traded which stock, so a stock's
-// money counts as "in" on a day it closed up and "out" on a day it closed down. Then the whales: block deals from the
+// Money flow (views.money_flow): where the traded money went. Mubasher splits each stock's day into money that bought
+// at the asking price ("in") and money that sold at the bid ("out"); a day it has no split for counts as in when the
+// stock closed up, out when it closed down. Then the whales: block deals from the
 // stocks' headlines and big owners changing their stakes. Where money went, not where it will go: the rules don't use it.
 import { html, useApi, useState, useEffect, api, fmt, tone, stockHref } from '../lib.js';
 import { PageHead, PageLoading, Empty, Seg, More, SessionBadge, sessionState, ownerText } from '../ui.js';
@@ -36,8 +37,9 @@ export function FlowPage() {
     <${More} label="How this is worked out"><p>${t(HOW)}</p><//>`;
 }
 
-const HOW = 'EGX doesn\'t publish who bought or sold each stock. So we follow the money the usual way. Money '
-  + 'traded on a day the stock closed higher counts as money in. On a day it closed lower, as money out. '
+const HOW = 'Money in: buyers who paid the asking price. Money out: sellers who took the bid. Mubasher counts '
+  + 'these for each stock, every day. If Mubasher has no count for a stock\'s day, we guess: money traded on a day '
+  + 'it closed higher counts as in, lower as out. '
   + '"Usual" is the average of the 60 sessions before. Whales: big blocks of shares traded in one go, '
   + 'taken from each stock\'s headlines. And big owners (1% or more) whose stake moved, from the owners '
   + 'lists (read about once a month). And insiders\' own trades of 20 million pounds or more, from Mubasher. '
@@ -50,8 +52,7 @@ function Market({ s }) {
   const more = s.in >= s.out;
   return html`<section class="card flow-mkt">
     <div class="card-title" style="margin:0">${t('The market\'s money')}</div>
-    <p class="inv-say">${tp(more ? '{a} went into rising stocks. Only {b} left falling ones.'
-      : '{b} left falling stocks. Only {a} went into rising ones.', {
+    <p class="inv-say">${tp(more ? 'Buyers paid {a}. Sellers took {b}. Buyers led.' : 'Sellers took {b}. Buyers paid {a}. Sellers led.', {
       a: html`<b class="up">${egp(s.in)}</b>`, b: html`<b class="down">${egp(s.out)}</b>` })}</p>
     <div class="flow-split"><span class="up" style=${`width:${(s.in / total) * 100}%`}></span><span class="down" style=${`width:${(s.out / total) * 100}%`}></span></div>
     <div class="flow-split-l"><span>${t('Money in')} ${fmt.pct(s.in / total, 0, false)}</span><span>${t('Money out')} ${fmt.pct(s.out / total, 0, false)}</span></div>
@@ -59,6 +60,9 @@ function Market({ s }) {
       <div><span class="faint">${t('Traded')}</span><b>${egp(s.value)}</b><span class=${s.vs >= 1.25 ? 'up' : s.vs <= 0.8 ? 'down' : 'faint'}>${times(s.vs)}</span></div>
       <div><span class="faint">${t('Net')}</span><b class=${tone(s.net)}>${signed(s.net)}</b><span class="faint">${t('in minus out')}</span></div>
     </div>
+    ${s.real != null && html`<p class="faint" style="font-size:11.5px;margin-top:8px">${s.real >= 0.995
+      ? t('All from Mubasher\'s count of buyers and sellers.')
+      : t('{p} from Mubasher\'s count of buyers and sellers. The rest is guessed from up and down days.', { p: fmt.pct(s.real, 0, false) })}</p>`}
   </section>`;
 }
 

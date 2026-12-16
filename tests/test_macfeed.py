@@ -19,6 +19,8 @@ def test_the_macs_mubasher_file_reaches_the_website(tmp_path, monkeypatch):
     mac.execute(cols + "('AAA', '[[\"Q\", 60]]', 0.4, '2026-10-10T20:00:00', '[[\"Q\", 60]]', 0.4)")
     site.execute(cols + "('AAA', '[[\"Q\", 55]]', 0.45, '2026-09-01T20:00:00', '[[\"Q\", 55]]', 0.45)")
     site.execute(cols + "('BBB', '[]', 0.6, '2026-10-11T08:00:00', NULL, NULL)")
+    mac.execute("INSERT INTO buy_sell VALUES ('AAA', ?, 300.0, 100.0)", (day[:10],))
+    site.execute("INSERT INTO buy_sell VALUES ('AAA', ?, 30.0, 10.0)", (day[:10],))   # the site's own, mid-session
     sent = []
     assert macfeed.send(mac, {"telegram_token": "123:abc"}, up=sent.append).startswith("sent (1 headlines, 1 owners")
     assert macfeed.send(mac, {"telegram_token": "123:abc"}, up=sent.append) == "unchanged" and len(sent) == 1
@@ -29,6 +31,7 @@ def test_the_macs_mubasher_file_reaches_the_website(tmp_path, monkeypatch):
     assert not news.mac_sends(site)
     assert macfeed.apply(site, sent[0], "123:abc").startswith("1 new headlines")
     assert news.mac_sends(site)
+    assert [tuple(r) for r in site.execute("SELECT buy, sell FROM buy_sell")] == [(300.0, 100.0)]   # the Mac's full day
     assert [tuple(r) for r in site.execute("SELECT symbol, title FROM news")] == [("AAA", "توزيع أرباح")]
     assert {r[0]: r[1] for r in site.execute("SELECT symbol, free_float FROM ownership")} == {"AAA": 0.4, "BBB": 0.6}
     assert site.execute("SELECT af_free_float FROM ownership WHERE symbol='AAA'").fetchone()[0] == 0.4

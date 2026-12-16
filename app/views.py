@@ -1428,9 +1428,10 @@ FOOT_DAYS, FOOT_USUAL = 20, 60
 
 
 def money_flow(d: Data) -> dict:
-    """The Money flow page: where the traded money went. EGX doesn't say who traded which stock, so a stock's money
-    counts as "in" on a day it closed up and "out" on a day it closed down (the usual money-flow rule): the pounds
-    traded × the day's direction, summed over the span. Then the market's money against usual, the same by sector,
+    """The Money flow page: where the traded money went. Mubasher splits each stock's day into money that bought at
+    the asking price ("in") and money that sold at the bid ("out"); a stock-day it has no split for falls back on the
+    usual money-flow rule (the pounds traded count as in on a day it closed up, out on a day it closed down). "real"
+    is the share of the span's traded money that comes from Mubasher's split. Then the market's money against usual, the same by sector,
     the stocks with the most money in or out (and how far it was from usual), the investor groups' net buying, and
     the whales: block deals from the stocks' headlines and big owners changing their stakes."""
     def build():
@@ -1447,7 +1448,13 @@ def money_flow(d: Data) -> dict:
         traded = (close * volume).fillna(0)
         chg = close.ffill(limit=5).pct_change(fill_method=None)
         sign = np.sign(chg.where(chg.abs() <= JUMP)).fillna(0)        # a split's jump isn't money in or out
-        flow = traded * sign
+        guess = traded * sign
+        bs = pd.read_sql_query("SELECT symbol, date, buy, sell FROM buy_sell WHERE date >= ?", d.conn, params=(since,))
+        buy, sell = (bs.pivot(index="date", columns="symbol", values=k).reindex_like(close) for k in ("buy", "sell"))
+        real = buy.notna() & sell.notna() & (traded > 0)
+        flow = (buy - sell).where(real, guess)
+        money_in = buy.where(real, guess.clip(lower=0))
+        money_out = sell.where(real, -guess.clip(upper=0))
         sectors = d.table["sector"].reindex(close.columns).fillna("Other")
         liquid = traded.tail(20).mean() >= d.cfg["min_avg_value_egp"]
         dates = list(close.index)
@@ -1469,8 +1476,9 @@ def money_flow(d: Data) -> dict:
                        "vs": float(now[s] / usual[s]) if usual[s] > 0 else None, "ret": float(ret[s])} for s in pick]
             spans[key] = {"from": dates[-n], "to": dates[-1], "value": float(now.sum()),
                           "vs": float(now.sum() / usual.sum()) if usual.sum() else None,
-                          "net": float(net.sum()), "in": float(flow.tail(n).clip(lower=0).sum().sum()),
-                          "out": float(-flow.tail(n).clip(upper=0).sum().sum()), "sectors": sorted(sec, key=lambda r: -r["net"]), "stocks": stocks}
+                          "net": float(net.sum()), "in": float(money_in.tail(n).sum().sum()),
+                          "out": float(money_out.tail(n).sum().sum()),
+                          "real": float(traded.tail(n).where(real.tail(n), 0).sum().sum() / (now.sum() or 1)), "sectors": sorted(sec, key=lambda r: -r["net"]), "stocks": stocks}
         day90 = (pd.Timestamp(latest) - pd.Timedelta(days=90)).strftime("%Y-%m-%d")
         named = [r[0] for r in d.conn.execute("SELECT DISTINCT symbol FROM news WHERE symbol != '' AND published >= ?",
                                               (day90,))]

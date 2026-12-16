@@ -1,4 +1,4 @@
-"""Mubasher's stock news and owners lists, read on your Mac and sent to the website's run.
+"""Mubasher's stock news, owners lists and buyers/sellers, read on your Mac and sent to the website's run.
 
 After each daily run the Mac locks what it read from Mubasher (gzip + AES-256-GCM, the key made from the Telegram bot
 token, which only the Mac and the website's secrets know) and puts it on the repository's "mac-feed" release. The
@@ -46,7 +46,10 @@ def export(conn: sqlite3.Connection) -> dict:
     news = conn.execute(f"SELECT {','.join(NEWS_COLS)} FROM news WHERE source = 'mubasher' AND symbol != '' "
                         "AND published >= ? ORDER BY published, id, symbol", (since,)).fetchall()
     owners = conn.execute(f"SELECT {','.join(OWNER_COLS)} FROM ownership ORDER BY symbol").fetchall()
-    return {"news": [list(r) for r in news], "owners": [list(r) for r in owners], "flows": _flows(conn, since)}
+    buy_sell = conn.execute("SELECT symbol, date, buy, sell FROM buy_sell WHERE date >= ? ORDER BY date, symbol",
+                            (since,)).fetchall()
+    return {"news": [list(r) for r in news], "owners": [list(r) for r in owners], "flows": _flows(conn, since),
+            "buy_sell": [list(r) for r in buy_sell]}
 
 
 FLOW_SERIES = (*flows.SERIES.values(), *flows.SPLIT.values())
@@ -122,11 +125,14 @@ def apply(conn: sqlite3.Connection, path: Path, token: str) -> str:
     days = {r[1] for r in data.get("flows", [])} - have           # only the days this run has no split of
     conn.executemany("INSERT OR REPLACE INTO macro(series, date, value) VALUES (?,?,?)",
                      [r for r in data.get("flows", []) if r[1] in days])
+    bs = conn.total_changes        # Mubasher's buyers and sellers: the site's own run fills only a few stocks a day
+    conn.executemany("INSERT OR REPLACE INTO buy_sell(symbol, date, buy, sell) VALUES (?,?,?,?)", data.get("buy_sell", []))
+    bs = conn.total_changes - bs
     conn.commit()
     db.set_meta(conn, "mac_feed", data["made"])
     if new:
         db.set_meta(conn, "news_updated", datetime.now().isoformat(timespec="seconds"))
-    return f"{new} new headlines, {len(data['owners'])} owners lists, {len(days)} days of who bought (made {data['made'][:16].replace('T', ' ')})"
+    return f"{new} new headlines, {len(data['owners'])} owners lists, {len(days)} days of who bought, {bs} buyers/sellers days (made {data['made'][:16].replace('T', ' ')})"
 
 
 def main(argv: list[str] | None = None) -> int:

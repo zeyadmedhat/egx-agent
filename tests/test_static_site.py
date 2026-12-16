@@ -924,6 +924,24 @@ def test_money_flow_counts_money_in_on_up_days_and_skips_a_split(tmp_path, cfg):
     assert day["in"] + day["out"] <= day["value"] + 1e-6
     assert "BBB" not in {r["symbol"] for r in day["stocks"]}          # the split's drop isn't money out
     assert sum(r["net"] for r in day["sectors"]) == pytest.approx(day["net"])
+    assert day["real"] == 0                                           # no Mubasher counts: all guessed
+
+
+def test_money_flow_uses_mubashers_buyers_and_sellers_where_it_has_them(tmp_path, cfg):
+    from app import views
+    conn = db.connect(_site_db(tmp_path / "egx.db"))
+    last = conn.execute("SELECT MAX(date) FROM prices").fetchone()[0]
+    sym, value = conn.execute("SELECT symbol, close * volume FROM prices WHERE date = ? AND volume > 0 AND symbol = 'AAA' "
+                              "ORDER BY close * volume DESC LIMIT 1", (last,)).fetchone()
+    guess = views.money_flow(views.Data(conn, cfg, views.Cache()))["spans"]["1"]
+    conn.execute("INSERT INTO buy_sell VALUES (?,?,?,?)", (sym, last, value * 0.2, value * 0.8))   # sellers led
+    conn.commit()
+    day = views.money_flow(views.Data(conn, cfg, views.Cache()))["spans"]["1"]
+    assert 0 < day["real"] < 1 and day["real"] == pytest.approx(value / day["value"])
+    assert day["in"] - day["out"] == pytest.approx(day["net"])
+    before = next((r["net"] for r in guess["stocks"] if r["symbol"] == sym), None)
+    after = next(r["net"] for r in day["stocks"] if r["symbol"] == sym)
+    assert after == pytest.approx(-0.6 * value) and after != before
 
 
 def test_whale_footprints_spot_a_huge_flat_day_and_closes_near_the_high():
