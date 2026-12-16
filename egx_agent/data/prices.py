@@ -194,6 +194,7 @@ def update_prices(
     aliases: dict[str, str] | None = None,
 ) -> dict:
     """Download new bars for every symbol. Returns counts of updated / failed / never-traded symbols."""
+    backup = provider is None          # TradingView's misses are tried on Mubasher (not with a test's provider)
     provider = provider or TvProvider(aliases=aliases)
     plan = {s: db.last_price_date(conn, s) for s in symbols}
     full_years = max(years, int(db.get_meta(conn, "history_years_loaded") or 0))  # keep a deeper download deep
@@ -238,6 +239,9 @@ def update_prices(
             events.append({"symbol": sym, "ex_date": ex_date, "factor": info["factor"]})
         else:
             failed.append(sym)
+    backed = from_mubasher(conn, [s for s in failed if plan[s]][:BACKUP_MAX], plan) if backup else []
+    failed = [s for s in failed if s not in backed]
+    updated += backed
     fix_double_rebase(conn, set(updated))
 
     notes = {s: KNOWN_STATUS.get(s, NOTE_NOT_FOUND) for s in failed if plan[s] is None}
@@ -251,7 +255,33 @@ def update_prices(
         )
     conn.commit()
     return {"updated": len(updated), "failed": sorted(failed), "readjusted": sorted(readjusted),
-            "not_traded": sorted(not_traded), "events": events}
+            "not_traded": sorted(not_traded), "events": events, "from_mubasher": sorted(backed)}
+
+
+BACKUP_MAX = 10      # stocks a run tries on Mubasher when TradingView had nothing new
+
+
+def from_mubasher(conn: sqlite3.Connection, symbols: list[str], last: dict[str, str | None]) -> list[str]:
+    """New days for stocks TradingView missed, from Mubasher's daily prices (data/mubasher.py), when its close on
+    the last stored day matches ours (within 2%: a re-based history waits for TradingView). Returns the ones filled."""
+    if not symbols:
+        return []
+    from .mubasher import Fetcher, bars
+    f, out = Fetcher(), []
+    for sym in symbols:
+        try:
+            df = bars(f, sym)
+        except Exception:      # Mubasher down too: they stay missing
+            continue
+        old = conn.execute("SELECT close FROM prices WHERE symbol = ? AND date = ?", (sym, last[sym])).fetchone()
+        same = df[df["date"] == last[sym]] if df is not None else None
+        if not old or same is None or same.empty or abs(float(same["close"].iloc[0]) / old[0] - 1) > 0.02:
+            continue
+        new = df[df["date"] > last[sym]]
+        if len(new):
+            db.upsert_prices(conn, sym, new)
+            out.append(sym)
+    return out
 
 
 HOURLY_BARS = 1000   # about 8 months of hourly bars (EGX trades 5 a day), so about 400 four-hour bars

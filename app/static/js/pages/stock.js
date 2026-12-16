@@ -3,7 +3,7 @@ import { html, useApi, useState, useEffect, useStore, store, fmt, tone, cls, rem
 import {
   Icon, Badges, IndexPills, StatusChip, Kpi, Callout, PageLoading, Seg, DayBar, WatchStar,
   Cautions, NewsList, Why, LiveChart, LIVE_NOTE, Term, More, Change, StockAvatar, Fold, Rating, Reason, useQuotes, livePosition, PositionCard, sessionState,
-  Bell, useBells, ownerText, sources,
+  Bell, useBells, ownerText, sources, BuySellBar, periodText, resultText,
 } from '../ui.js';
 import { t, tn } from '../i18n.js';
 import { PriceChart } from '../charts.js';
@@ -57,6 +57,7 @@ function StockMain({ route }) {
 
   const info = data.info || {};
   const st = data.stats;
+  const mub = data.mubasher || {};       // Mubasher's lists (data/mubasher.py)
   const pe = data.fundamentals && data.fundamentals.values && data.fundamentals.values.pe;
   return html`
     <div class="card stock-head">
@@ -132,10 +133,16 @@ function StockMain({ route }) {
           <a class="btn block ghost" href=${`#/compare/${encodeURIComponent(data.symbol)}`}><${Icon} name="bars" />${t('Compare with another stock')}</a>
           ${!data.signal && !data.position && (data.checklist || []).length > 0 && html`<${Checklist} list=${data.checklist} />`}
           ${data.layers && html`<${LayersCard} l=${data.layers} />`}
-          ${(data.fundamentals || data.free_float) && html`<${CompanyPanel} f=${data.fundamentals || { values: {} }} ff=${data.free_float} />`}
+          ${mub.buy_sell && html`<${BuySellCard} list=${mub.buy_sell} />`}
+          ${mub.results && html`<${ResultsCard} list=${mub.results} />`}
+          ${(data.fundamentals || data.free_float || mub.short_sell) && html`<${CompanyPanel} f=${data.fundamentals || { values: {} }} ff=${data.free_float} ss=${mub.short_sell} />`}
           ${data.analysts && html`<${AnalystPanel} a=${data.analysts} close=${st.close} />`}
+          ${mub.fair_values && html`<${FairValuesCard} list=${mub.fair_values} close=${st.close} />`}
+          ${mub.insiders && html`<${InsidersCard} list=${mub.insiders} />`}
           ${data.owner_moves && data.owner_moves.length > 0 && html`<${OwnerMoves} list=${data.owner_moves} />`}
           ${data.big_deals && data.big_deals.length > 0 && html`<${BigDeals} list=${data.big_deals} />`}
+          ${mub.events && html`<${CalendarCard} list=${mub.events} />`}
+          ${mub.announcements && html`<${FilingsCard} list=${mub.announcements} />`}
           ${data.corporate && html`<${CorporatePanel} c=${data.corporate} />`}
           <${ShariahPanel} info=${info} />
         </aside>
@@ -504,7 +511,7 @@ const COMPANY = [
 ];
 const GROWTH = new Set(['eps_growth', 'revenue_growth']);
 
-function CompanyPanel({ f, ff }) {
+function CompanyPanel({ f, ff, ss }) {
   const v = f.values, med = f.sector_median || {};
   const rows = COMPANY.filter(([k]) => v[k] != null);
   return html`<${Fold} title="Company numbers"
@@ -518,6 +525,8 @@ function CompanyPanel({ f, ff }) {
         ff.af != null && ff.mub != null ? (ff.differ ? t('the lower of Arab Finance {a} and Mubasher {m}', { a: fmt.pct(ff.af, 0, false), m: fmt.pct(ff.mub, 0, false) })
           : t('Arab Finance and Mubasher agree')) : t(ff.af != null ? "Arab Finance's owners list" : ff.mub != null ? "Mubasher's owners list" : 'TradingView')}</span></span>`}
     </div>
+    ${ss && html`<div class="stat-list" style="margin-top:6px"><span class="k">${t('Short selling')}</span>
+      <span class="v">${t('Allowed from {date}', { date: fmt.date(ss.from, false) })}</span></div>`}
     ${rows.length < COMPANY.length && html`<p class="faint" style="font-size:12px;margin-top:8px">${t('TradingView has no figure for the rest.')}</p>`}
     <${More} label="What these mean"><p>${t(COMPANY_HOW)}</p><//>
     ${f.updated && html`<p class="faint" style="font-size:11.5px;margin-top:8px">${t('From TradingView, the latest yearly figures, checked {date}. Sector: the middle of {n} companies in {sector}.', {
@@ -540,6 +549,88 @@ function AnalystPanel({ a, close }) {
     <p class="faint" style="font-size:11.5px;margin-top:8px">${t('From TradingView, {n} analysts, checked {date}.', {
       n: fmt.int(a.n), date: fmt.date((a.updated || '').slice(0, 10)) })}</p><//>`;
 }
+
+// Buyers and sellers, from Mubasher (data/mubasher.py): each session's money that bought at the asking price against
+// the money that sold at the bid, the last 20 sessions. Who pushed the price, not where it goes next.
+function BuySellCard({ list }) {
+  const last = list[list.length - 1];
+  const net = list.reduce((a, r) => a + r.buy - r.sell, 0);
+  const max = Math.max(1, ...list.map(r => Math.abs(r.buy - r.sell)));
+  const total = last.buy + last.sell;
+  return html`<${Fold} title="Buyers and sellers" hint=${total > 0 ? t('Buyers {p}', { p: fmt.pct(last.buy / total, 0, false) }) : ''}>
+    <${BuySellBar} bs=${[last.buy, last.sell, last.date]} />
+    ${list.length > 1 && html`<div class="bs-days" role="img" aria-label=${t('Buyers minus sellers, each session')}>${list.map(r => {
+      const n = r.buy - r.sell;
+      return html`<span class=${n >= 0 ? 'up' : 'down'} style=${`height:${3 + 33 * Math.abs(n) / max}px`}
+        title=${`${fmt.date(r.date, false)} · ${fmt.short(n)} ${t('EGP')}`}></span>`;
+    })}</div>
+    <p class="faint" style="font-size:12.5px;margin-top:6px">${t(net >= 0 ? 'Last {n} sessions: buyers paid {v} EGP more than sellers got.'
+      : 'Last {n} sessions: sellers got {v} EGP more than buyers paid.', { n: list.length, v: fmt.short(Math.abs(net)) })}</p>`}
+    <${More} label="About these"><p>${t(BUYSELL_HOW)}</p><//><//>`;
+}
+
+// The latest results, from Mubasher on the day they're announced: the profit against the same period a year before.
+function ResultsCard({ list }) {
+  const r0 = list[0];
+  return html`<${Fold} title="Latest results" hint=${periodText(r0)}>
+    <div class="stat-list">${list.map(r => html`
+      <span class="k">${fmt.date(r.announced, false)}</span><span class="v" style="font-weight:500">${resultText(r)}</span>`)}</div>
+    <p class="faint" style="font-size:11.5px;margin-top:8px">${t('Net profit, from Mubasher on the day it was announced.')}${
+      r0.pe > 0 ? ` ${t('P/E {pe} then.', { pe: fmt.num(r0.pe, 1) })}` : ''}</p><//>`;
+}
+
+// Brokers' fair values and ratings, from Mubasher: each broker's latest in the last 18 months.
+function FairValuesCard({ list, close }) {
+  return html`<${Fold} title="Brokers' fair values" hint=${t('{n} brokers', { n: list.length })}>
+    <div class="stat-list">${list.map(f => html`
+      <span class="k" dir="auto">${f.source}</span>
+      <span class="v">${fmt.price(f.value)}${close ? html` <span class=${tone(f.value / close - 1)}>${fmt.pct(f.value / close - 1, 0)}</span>` : ''}${
+        f.rating ? ` · ${t(f.rating)}` : ''}<span class="faint" style="font-weight:400"> · ${fmt.date(f.released)}</span></span>`)}</div>
+    <${More} label="About these"><p>${t(FAIR_HOW)}</p><//><//>`;
+}
+
+// Insiders' trades the exchange published (board members, managers, their families), from Mubasher, a year.
+function InsidersCard({ list }) {
+  const shown = list.slice(0, 10);
+  return html`<${Fold} title="Insiders' trades" hint=${t('{n} in a year', { n: list.length })}>
+    <div class="stat-list">${shown.map(x => html`
+      <span class="k">${fmt.date(x.date, false)}</span>
+      <span class="v" style="font-weight:500"><bdi class=${x.side === 'buy' ? 'up' : 'down'}>${t(x.side === 'buy' ? 'Bought' : 'Sold')}</bdi> · ${t('{n} shares at {p}', { n: fmt.int(x.shares), p: fmt.price(x.price) })} · <bdi>${fmt.short(x.shares * x.price)} ${t('EGP')}</bdi>${
+          x.who ? html`<span class="faint" dir="auto"> · ${x.who}</span>` : ''}</span>`)}</div>
+    <${More} label="About these"><p>${t(INSIDERS_HOW)}</p><//><//>`;
+}
+
+// The company's calendar from Mubasher: what's coming (soonest first), then the last year's events.
+const EVENT_KINDS = { Dividends: 'Dividends', 'Shareholder Meeting': 'Shareholder meeting',
+  'Extraordinary Shareholder Meeting': 'Extraordinary meeting', 'Board of Directors Meeting': 'Board meeting',
+  'Ordinary and Extraordinary General Meeting': 'Shareholder meeting', 'General Company Events': 'Company news', Actions: 'Company action' };
+function CalendarCard({ list }) {
+  const today = todayISO();
+  const next = list.filter(e => e.date >= today).reverse();
+  const rows = [...next, ...list.filter(e => e.date < today).slice(0, 8)];
+  return html`<${Fold} title="Company calendar" open=${next.length > 0}
+      hint=${next.length ? t('Next: {date}', { date: fmt.date(next[0].date, false) }) : t('Nothing coming yet')}>
+    <div class="stat-list">${rows.map(e => html`
+      <span class="k" style=${e.date >= today ? 'color:var(--up);font-weight:600' : ''}>${fmt.date(e.date)}</span>
+      <span class="v" style="font-weight:500">${t(EVENT_KINDS[e.category] || e.category)}<span class="faint" style="font-weight:400"> · ${
+        t(e.title)}${e.time ? ` · ${e.time}` : ''}</span></span>`)}</div>
+    <p class="faint" style="font-size:11.5px;margin-top:8px">${t('Meetings and dividend dates, from Mubasher. Green: coming.')}</p><//>`;
+}
+
+// The company's own filings to the exchange, as Mubasher lists them (each links to the filing, in English).
+function FilingsCard({ list }) {
+  return html`<${Fold} title="Company announcements" hint=${t('{n} in a year', { n: list.length })}>
+    <div class="stat-list">${list.map(a => html`
+      <span class="k">${fmt.date(a.published.slice(0, 10), false)}</span>
+      <span class="v" style="font-weight:500" dir="ltr">${a.url ? html`<a href=${a.url} target="_blank" rel="noopener noreferrer">${a.title}</a>` : a.title}</span>`)}</div>
+    <p class="faint" style="font-size:11.5px;margin-top:8px">${t("The company's own filings to the exchange, from Mubasher. In English.")}</p><//>`;
+}
+
+const BUYSELL_HOW = 'Each trade has a buyer and a seller. When a buyer pays the price a seller asks, the money counts for buyers. When a seller takes the price a buyer bids, it counts for sellers. More money from buyers means buyers were in a hurry, so they pushed the price. It shows who pushed the price that day, not where it goes next. From Mubasher. The agent\'s signals don\'t use it.';
+
+const FAIR_HOW = 'A fair value is the price a broker\'s analyst thinks the stock is worth. Each line is that broker\'s latest. Old ones can be far from today. Analysts\' targets often run too high. Read them as one opinion. From Mubasher. The agent\'s signals don\'t use them.';
+
+const INSIDERS_HOW = 'Insiders are board members, managers and their families. They must tell the exchange when they buy or sell. It publishes the trade a few days later. Insiders buying with their own money can be a good sign. Selling often has other reasons, like paying bills. The name is usually not given. From Mubasher. The agent\'s signals don\'t use them.';
 
 // Big owners buying or selling: each time the owners lists are read again (about monthly), what moved
 // (data/ownership.py owner_moves), the last 12 months.

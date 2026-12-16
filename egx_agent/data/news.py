@@ -416,6 +416,17 @@ def update(conn: sqlite3.Connection, first: Iterable[str] = (), budget_s: float 
             res["new"] += save_news(conn, items)
             if had or len(rows) < LATEST_PAGE:
                 break
+    # Mubasher's whole-market lists (data/mubasher.py): buyers and sellers every run; on a full run the other lists
+    # every few hours (the short-selling list from the headline just read), and some stocks' 60 days of buyers and sellers
+    from . import mubasher
+    attempt("Mubasher buyers and sellers", lambda: mubasher.buy_sell(conn, f))
+    if budget_s > 0:
+        if mubasher.slow_due(conn):
+            for name, fn in mubasher.SLOW.items():
+                attempt(name, lambda fn=fn: fn(conn, f))
+            mubasher.slow_done(conn)
+        attempt("Mubasher buyers and sellers", lambda: mubasher.backfill(conn, f))
+    conn.commit()
 
     # Each stock's own pages: today's signals and the stocks with a dividend, bonus shares or a rights issue going ex
     # soon first (unless read in the last few hours), then the ones read longest ago. The first time a stock is read,
@@ -462,6 +473,11 @@ def update(conn: sqlite3.Connection, first: Iterable[str] = (), budget_s: float 
                 res["new"] += new
                 if len(data.get("content") or []) < MUBASHER_PAGE or new < len(items):   # the last page, or what we have
                     break
+        if ok:                         # the company's calendar too (it failed on its own for weeks: the news still counts)
+            try:
+                mubasher.calendar(conn, f, sym, ids[sym])
+            except Exception:
+                pass
         if ok or bad:                  # a page Mubasher can't show goes to the back of the queue, like a read one
             state["mubasher"] = datetime.now().isoformat(timespec="seconds")
         if ok:

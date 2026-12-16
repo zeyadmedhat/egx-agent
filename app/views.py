@@ -13,7 +13,7 @@ import pandas as pd
 
 from egx_agent import (breadth, config, corporate, db, holidays, layers, levels, mood, portfolio, predict,
                        record, risk, scan, strategy)
-from egx_agent.data import dividends, flows, fundamentals, macro, news, ownership, prices, shariah, universe
+from egx_agent.data import dividends, flows, fundamentals, macro, mubasher, news, ownership, prices, shariah, universe
 from egx_agent.indicators import add_indicators
 
 STATUS_ORDER = {"ADJUST": 0, "EXIT": 1, "BOUNCE": 2, "REVIEW": 3, "TIGHTEN STOP": 4, "HOLD": 5, "NO DATA": 6}
@@ -342,6 +342,9 @@ def open_positions(d: Data, symbol: str | None = None) -> list[dict]:
                                         events, r.symbol),
         })
     out.sort(key=lambda p: (STATUS_ORDER.get(p["status"], 9), p["symbol"]))
+    bs = mubasher.latest_buy_sell(d.conn)          # Mubasher's buyers and sellers, as the site's browser adds them
+    for p in out:
+        p["buy_sell"] = bs.get(p["symbol"])
     return clean(out)
 
 
@@ -529,7 +532,8 @@ def news_feed(d: Data) -> dict:
         announced = [a for a in news.actions(d.conn, kinds=EVENT_KINDS)[:400]
                      if a["symbol"] in known and a["announced"] >= month_ago and not (a["effective"] >= today)]
         items = [n for n in news.recent_news(d.conn, days=30) if not n["symbol"] or n["symbol"] in known]
-        return clean({"today": today, "updated": db.get_meta(d.conn, "news_updated"), "items": items,
+        results = [r for r in mubasher.recent_results(d.conn) if r["symbol"] in known]
+        return clean({"today": today, "updated": db.get_meta(d.conn, "news_updated"), "items": items, "results": results,
                       "coming": sorted(coming, key=lambda a: a["effective"]), "announced": announced,
                       "sources": news.SOURCES, "tags": list(news.TAGS)})
     return d.cache.get(d.version, ("news",), build)
@@ -596,6 +600,7 @@ def stock_public(d: Data, symbol: str, cols: tuple[str, ...] = SERIES_COLS, tail
     out["owner_moves"] = ownership.recent_moves(d.conn, (date.today() - timedelta(days=365)).isoformat(), sym)
     out["news"] = news.stock_news(d.conn, sym)
     out["big_deals"] = news.big_deals(d.conn, sym, (date.today() - timedelta(days=365)).isoformat())
+    out["mubasher"] = mubasher.for_stock(d.conn, sym)       # buyers/sellers, insiders, results, filings, …
     out["cautions"] = cautions_map(d).get(sym, [])
     if {"sup", "ptgt"} & set(cols):
         # The site's browser needs the chart's levels on each recent day: `sup`, the stop under support (NaN when
@@ -994,6 +999,15 @@ def stock_changes(d: Data, symbols: Iterable[str] | None = None) -> dict:
         add(r["symbol"], "actions", {"label": news.KIND_LABELS.get(r["kind"], r["type"]), "effective": r["effective"]})
     for m in ownership.recent_moves(d.conn, since):
         add(m["symbol"], "owners", {k: m[k] for k in ("holder", "before", "after")})
+    # insiders' trades published since (the exchange shows them a few days late) and results announced since
+    week = (date.fromisoformat(prev) - timedelta(days=7)).isoformat()
+    for r in d.conn.execute("SELECT symbol, date, side, shares, price FROM insider_trades WHERE first_seen >= ? "
+                            "AND date >= ? ORDER BY date DESC", (since, week)):
+        if len(out.get(r["symbol"], {}).get("insiders", [])) < 3:
+            add(r["symbol"], "insiders", {k: r[k] for k in ("date", "side", "shares", "price")})
+    for r in mubasher.best_results([dict(r) for r in d.conn.execute(
+            f"SELECT {mubasher.RESULT_COLS} FROM company_results WHERE first_seen >= ? AND announced >= ?", (since, prev))]):
+        add(r["symbol"], "results", {k: r[k] for k in ("announced", "year", "period", "profit", "before", "change")})
     return {"since": prev, "by_symbol": out}
 
 
@@ -1464,6 +1478,12 @@ def money_flow(d: Data) -> dict:
                          "value": x["value"], "title": x["title"], "url": x["url"]}
                         for s in named if s in d.table.index for x in news.big_deals(d.conn, s, day90)),
                        key=lambda r: r["date"], reverse=True)
+        deals = sorted(deals + [   # insiders' trades of 20 million pounds or more, as deals by a company official
+            {"symbol": r["symbol"], "date": r["date"], "side": r["side"], "who": "insider", "value": r["value"],
+             "title": "", "url": None}
+            for r in d.conn.execute("SELECT symbol, date, side, shares * price AS value FROM insider_trades "
+                                    "WHERE date >= ? AND shares * price >= 2e7", (day90,)) if r["symbol"] in d.table.index],
+            key=lambda r: r["date"], reverse=True)
         owners = [{"symbol": m["symbol"], "date": m["seen"], "holder": m["holder"], "before": m["before"],
                    "after": m["after"]} for m in ownership.recent_moves(d.conn, day90) if m["symbol"] in d.table.index]
         total = traded.sum(axis=1)

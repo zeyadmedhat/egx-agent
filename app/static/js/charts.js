@@ -45,6 +45,17 @@ function baseOptions(t, extra = {}) {
 }
 
 const points = (time, values) => time.map((t, i) => (values[i] == null ? { time: t } : { time: t, value: values[i] }));
+
+// An n-bar average worked out here from the closes, the same formula as indicators.ema (so EMA200 needs no data sent).
+// Nothing for the first n-1 bars: it isn't settled yet.
+function ema(values, n) {
+  const k = 2 / (n + 1);
+  let e = null;
+  return values.map((v, i) => {
+    if (v != null) e = e == null ? v : e + k * (v - e);
+    return i >= n - 1 ? e : null;
+  });
+}
 const showRange = (chart, n, bars) => chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - bars), to: n + 2 });
 
 // Shaded price bands across the whole chart, behind the candles: support and resistance zones.
@@ -138,6 +149,7 @@ export function PriceChart({ series, levels = [], fills = [], bars = 250, show, 
     const t = palette();
     const T = series.time;
     const n = T.length;
+    const ema200 = ema(series.close, 200);
     const intraday = typeof T[0] === 'number';
     const chart = LWC.createChart(box.current, baseOptions(t, intraday
       ? { timeScale: { borderColor: t.border, rightOffset: 3, timeVisible: true, secondsVisible: false } } : {}));
@@ -160,6 +172,7 @@ export function PriceChart({ series, levels = [], fills = [], bars = 250, show, 
     if (show.ema) {
       line(series.ema20, t.accent);
       line(series.ema50, t.warn);
+      line(ema200, t.text, 0, { lineWidth: 2 });
     }
     const levelColor = { entry: t.accent, stop: t.down, target: t.up };
     for (const l of levels) {
@@ -231,7 +244,8 @@ export function PriceChart({ series, levels = [], fills = [], bars = 250, show, 
       ];
       if (show.ema) parts.push(
         `<span style="color:${t.accent}">EMA20 ${fmt.price(series.ema20[i])}</span>`,
-        `<span style="color:${t.warn}">EMA50 ${fmt.price(series.ema50[i])}</span>`);
+        `<span style="color:${t.warn}">EMA50 ${fmt.price(series.ema50[i])}</span>`,
+        `<span style="color:${t.text}">EMA200 ${fmt.price(ema200[i])}</span>`);
       parts.push(`<span>Vol <b>${fmt.short(series.volume[i])}</b></span>`);
       if (show.rsi) parts.push(`<span style="color:${t.violet}">RSI ${fmt.num(series.rsi14[i], 0)}</span>`);
       legend.current.innerHTML = parts.join('');

@@ -3,7 +3,7 @@
 // results). Headlines link to the
 // publisher; the good/bad dot is a rough keyword guess. Filters are remembered on this device.
 import { html, useApi, useState, useMemo, useStore, fmt, stockHref, remember } from '../lib.js';
-import { Icon, PageHead, PageLoading, Seg, Callout, NewsList, TAG_LABELS, More } from '../ui.js';
+import { Icon, PageHead, PageLoading, Seg, Callout, NewsList, TAG_LABELS, More, resultText } from '../ui.js';
 import { t, tn } from '../i18n.js';
 
 const SHOW = [{ value: 'stocks', label: 'Stock news' }, { value: 'mine', label: 'My stocks' },
@@ -41,6 +41,7 @@ export function NewsPage() {
 
   if (!data) return html`<${PageHead} title="News" /><${PageLoading} error=${error} />`;
   const announced = data.announced.filter(a => f.show !== 'mine' || mine.has(a.symbol));
+  const results = (data.results || []).filter(r => f.show !== 'mine' || mine.has(r.symbol));
   const changed = Object.keys(DEFAULTS).some(k => f[k] !== DEFAULTS[k]);
   const sourcesUsed = [...new Set(data.items.map(n => n.source))];
 
@@ -79,6 +80,11 @@ export function NewsPage() {
               a.effective ? html`<span class="faint"> · ${fmt.date(a.effective)}</span>` : ''}</span>`)}</div>`
             : html`<p class="muted" style="font-size:13px">${t('Nothing new this month.')}</p>`}
           <p class="faint" style="font-size:12px;margin-top:10px">${t("From Mubasher's list of the exchange's filings.")}</p></div>
+        ${results.length > 0 && html`<div class="card"><div class="card-title"><${Icon} name="bars" size=${15} />${t('Latest results')}</div>
+          <div class="stat-list">${results.slice(0, 30).map(r => html`
+            <span class="k">${fmt.date(r.announced, false)}</span>
+            <span class="v" style="font-weight:500"><a href=${stockHref(r.symbol)}>${r.symbol}</a> · ${resultText(r)}</span>`)}</div>
+          <p class="faint" style="font-size:12px;margin-top:10px">${t('Net profit against the same period a year before. From Mubasher, the last 30 days.')}</p></div>`}
       </aside>
     </div>`;
 }

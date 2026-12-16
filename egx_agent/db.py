@@ -207,6 +207,62 @@ CREATE TABLE IF NOT EXISTS earnings (
     last_date TEXT,                 -- the last results TradingView has
     updated TEXT
 );
+CREATE TABLE IF NOT EXISTS insider_trades (  -- insiders' trades the exchange published, from Mubasher (data/mubasher.py)
+    id INTEGER PRIMARY KEY,         -- Mubasher's id
+    symbol TEXT NOT NULL,
+    date TEXT NOT NULL,             -- the trade date
+    side TEXT NOT NULL,             -- buy or sell
+    shares REAL,
+    price REAL,
+    who TEXT,                       -- the trader, when named (rarely)
+    first_seen TEXT
+);
+CREATE TABLE IF NOT EXISTS company_results (  -- each company's results the day they're announced, from Mubasher
+    id INTEGER PRIMARY KEY,         -- Mubasher's announcement id
+    symbol TEXT NOT NULL,
+    announced TEXT NOT NULL,
+    year INTEGER,
+    period TEXT,                    -- Annual, Quarter 1, Quarter 3 (Cumulative) = 9 months, ... (Mubasher's)
+    audited TEXT,
+    statement TEXT,                 -- Consolidated (the group) or Non Consolidated (the parent company alone)
+    profit REAL,                    -- net profit in the period (EGP)
+    before REAL,                    -- the same period a year before
+    change REAL,                    -- the change as a fraction of the year before's (0.25 = +25%)
+    pe REAL,                        -- the price ÷ the last 12 months' profit per share, as announced
+    first_seen TEXT
+);
+CREATE TABLE IF NOT EXISTS announcements (   -- the companies' filings to the exchange, as Mubasher lists them
+    id INTEGER PRIMARY KEY,
+    symbol TEXT NOT NULL,
+    published TEXT NOT NULL,
+    title TEXT NOT NULL,
+    url TEXT,                       -- the filing itself
+    first_seen TEXT
+);
+CREATE TABLE IF NOT EXISTS buy_sell (         -- each session's money that bought at the asking price and sold at the
+    symbol TEXT NOT NULL,           -- bid (EGP), from Mubasher's liquidity monitor
+    date TEXT NOT NULL,
+    buy REAL,
+    sell REAL,
+    PRIMARY KEY (symbol, date)
+);
+CREATE TABLE IF NOT EXISTS fair_values (      -- brokers' fair values and ratings, from Mubasher
+    symbol TEXT NOT NULL,
+    source TEXT NOT NULL,           -- the broker
+    released TEXT NOT NULL,
+    value REAL,
+    rating TEXT,                    -- Buy, Hold, Sell, ...
+    PRIMARY KEY (symbol, source, released)
+);
+CREATE TABLE IF NOT EXISTS company_events (   -- each company's calendar from Mubasher: meetings, dividend dates, ...
+    symbol TEXT NOT NULL,
+    date TEXT NOT NULL,
+    category TEXT NOT NULL,         -- Dividends, Shareholder Meeting, Extraordinary Shareholder Meeting, Actions, ...
+    title TEXT NOT NULL,            -- in English, as Mubasher writes it
+    time TEXT,
+    location TEXT,
+    PRIMARY KEY (symbol, date, category, title)
+);
 CREATE TABLE IF NOT EXISTS dividend_yield (
     symbol TEXT PRIMARY KEY,
     yield_pct REAL,                 -- the last 12 months' cash dividends ÷ the price (%), TradingView's figure

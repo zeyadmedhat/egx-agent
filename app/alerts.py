@@ -266,9 +266,35 @@ def _pct(v: float) -> str:
     return f"{v:.1f}%"
 
 
+def _short(v: float) -> str:
+    return f"{v / 1e9:.1f}B" if abs(v) >= 1e9 else f"{v / 1e6:.1f}M" if abs(v) >= 1e6 else f"{v:,.0f}"
+
+
+PERIODS = {"Annual": {"en": "Full year", "ar": "العام كاملًا"}, "Quarter 1": {"en": "Q1", "ar": "الربع الأول"},
+           "Quarter 2 (Cumulative)": {"en": "6 months", "ar": "6 أشهر"},
+           "Quarter 3 (Cumulative)": {"en": "9 months", "ar": "9 أشهر"}}   # Mubasher's names for results periods
+
+
+def _result(x: dict, lang: str = "en") -> str:
+    """A company's results in one line: the period, the profit, and the change from a year before."""
+    ar, p, was = lang == "ar", x["profit"], x["before"]
+    period = f"{PERIODS.get(x['period'], {}).get(lang, x['period'])} {x['year']}"
+    if p is None:
+        return f"نتائج {period}" if ar else f"{period} results"
+    word = ("ربح" if p >= 0 else "خسارة") if ar else ("profit" if p >= 0 else "loss")
+    head = f"نتائج {period}: {word} {_short(abs(p))} جنيه" if ar else f"{period} results: {word} of {_short(abs(p))} EGP"
+    if was is not None and was < 0 <= p:
+        return head + ("، بعد خسارة قبل عام" if ar else ", after a loss a year before")
+    if was is not None and was > 0 > p:
+        return head + ("، بعد ربح قبل عام" if ar else ", after a profit a year before")
+    if x["change"] is None or was is None or was <= 0:
+        return head
+    return head + (f"، {x['change'] * 100:+.0f}% عن العام السابق" if ar else f", {x['change'] * 100:+.0f}% on a year before")
+
+
 def changes_lines(d: views.Data, symbols: list[str], lang: str = "en", news_limit: int = 5) -> list[str]:
     """What changed for the stocks you hold since the session before (views.stock_changes): new headlines, a cash
-    dividend or a bonus/rights issue announced, a big owner buying or selling."""
+    dividend or a bonus/rights issue announced, a big owner buying or selling, an insider's trade, results."""
     ch = views.stock_changes(d, symbols)["by_symbol"]
     ar, lines, heads = lang == "ar", [], []
     for sym in sorted(ch):
@@ -289,7 +315,15 @@ def changes_lines(d: views.Data, symbols: list[str], lang: str = "en", news_limi
                         f"no longer on the big owners list (had {_pct(was)})" if now is None else
                         f"{'raised' if now > was else 'cut'} its stake from {_pct(was)} to {_pct(now)}")
             lines.append(f"👤 {b}: {who} {what}")
-        heads += [{**n, "symbol": sym} for n in c.get("news", [])]
+        for x in c.get("insiders", []):
+            v = _short((x["shares"] or 0) * (x["price"] or 0))
+            lines.append((f"🕴 {b}: أحد المطّلعين {'اشترى' if x['side'] == 'buy' else 'باع'} {x['shares']:,.0f} سهم "
+                          f"بسعر {x['price']:g} ({v} جنيه)، {_date(x['date'], lang)}") if ar else
+                         (f"🕴 {b}: an insider {'bought' if x['side'] == 'buy' else 'sold'} {x['shares']:,.0f} shares "
+                          f"at {x['price']:g} ({v} EGP), {_date(x['date'])}"))
+        for x in c.get("results", []):
+            lines.append(f"📊 {b}: {_result(x, lang)}")
+        heads +=[{**n, "symbol": sym} for n in c.get("news", [])]
     heads.sort(key=lambda n: n["published"], reverse=True)
     dot = {1: "🟢", -1: "🔴"}
     return lines + [f"{dot.get(n['tone'], '⚪')} <b>{_e(n['symbol'])}</b>: {_e(n['title'])} "

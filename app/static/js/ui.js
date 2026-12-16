@@ -3,7 +3,7 @@ import {
   html, Fragment, useState, useEffect, useLayoutEffect, useRef, useMemo, store, useStore, startJob, dismissToast, fmt, tone, cls,
   stockHref, watchForData, toggleWatch, STATIC, api, todayISO, toast, setStore, go,
 } from './lib.js';
-import { t, term, tn, tw } from './i18n.js';
+import { t, tp, term, tn, tw } from './i18n.js';
 
 const tx = v => (typeof v === 'string' ? t(v) : v);   // plain text is translated; built pieces are left alone
 
@@ -230,6 +230,34 @@ export function PlanBar({ p }) {
 }
 
 // One open position: what to do, the price and P&L (live during the session), stop to target, days held.
+// Buyers against sellers in a stock's latest session, from Mubasher (data/mubasher.py): the money that bought at the
+// asking price against the money that sold at the bid. bs: [buy, sell, date].
+export function BuySellBar({ bs, slim }) {
+  const total = bs ? bs[0] + bs[1] : 0;
+  if (!(total > 0)) return null;
+  const b = bs[0] / total;
+  return html`<div class=${cls('bs-bar', slim && 'slim')}>
+    <div class="flow-split"><span class="up" style=${`width:${b * 100}%`}></span><span class="down" style=${`width:${(1 - b) * 100}%`}></span></div>
+    <div class="flow-split-l"><span>${t('Buyers {p}', { p: fmt.pct(b, 0, false) })}</span>
+      <span class="faint">${fmt.date(bs[2], false)}</span><span>${t('Sellers {p}', { p: fmt.pct(1 - b, 0, false) })}</span></div>
+  </div>`;
+}
+
+// A company's results (data/mubasher.py): the period, and the profit against the same period a year before.
+const PERIODS = { Annual: 'Full year', 'Quarter 1': 'Q1', 'Quarter 2': 'Q2', 'Quarter 3': 'Q3', 'Quarter 4': 'Q4',
+  'Quarter 2 (Cumulative)': '6 months', 'Quarter 3 (Cumulative)': '9 months' };
+export const periodText = r => `${t(PERIODS[r.period] || r.period || 'Results')} ${r.year || ''}`.trim();
+export function resultText(r) {
+  const p = r.profit, was = r.before;
+  if (p == null) return periodText(r);
+  const head = tp(p >= 0 ? '{period}: profit {v} EGP' : '{period}: loss {v} EGP', {
+    period: html`<bdi>${periodText(r)}</bdi>`, v: html`<bdi dir="ltr">${fmt.short(Math.abs(p))}</bdi>` });
+  if (was != null && was < 0 && p >= 0) return html`${head} · <span class="up">${t('after a loss a year before')}</span>`;
+  if (was != null && was > 0 && p < 0) return html`${head} · <span class="down">${t('after a profit a year before')}</span>`;
+  if (was == null || was <= 0 || r.change == null) return head;
+  return html`${head} · <span class=${tone(r.change)}>${tp('{p} on a year before', { p: html`<bdi dir="ltr">${fmt.pct(r.change, 0)}</bdi>` })}</span>`;
+}
+
 export function PositionCard({ p, hold, children, onOpen, open }) {
   // selling on a bounce (a big loss): the stop and target bar means nothing now, its reason says when to sell
   const urgent = p.hit_stop && p.status !== 'BOUNCE' ? { tone: 'exit', text: 'At or under your stop now: sell' }
@@ -251,6 +279,7 @@ export function PositionCard({ p, hold, children, onOpen, open }) {
     </div>
     <${RealCost} r=${p.real} />
     ${p.status !== 'BOUNCE' && html`<${PlanBar} p=${p} />`}
+    ${p.buy_sell && html`<${BuySellBar} bs=${p.buy_sell} slim />`}
     ${urgent && html`<div class=${cls('pos-urgent', urgent.tone)}><${Icon} name="alert" size=${14} />${t(urgent.text)}</div>`}
     ${p.status !== 'HOLD' && html`<p class="pos-reason" dir="auto">${tn(p.reason)}</p>`}
     ${p.cautions && p.cautions.length > 0 && html`<div style="margin-bottom:8px"><${Cautions} items=${p.cautions} compact /></div>`}

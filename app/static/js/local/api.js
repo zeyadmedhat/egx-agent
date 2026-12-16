@@ -158,6 +158,7 @@ async function openPositions(c, symbol = null) {
     };
   });
   out.sort((a, b) => (STATUS_ORDER[a.status] ?? 9) - (STATUS_ORDER[b.status] ?? 9) || (a.symbol < b.symbol ? -1 : 1));
+  for (const p of out) p.buy_sell = (core.buy_sell || {})[p.symbol] || null;   // Mubasher's buyers and sellers
   return out;
 }
 

@@ -3,7 +3,7 @@
 import { html, useApi, useState, useEffect, api, toast, fmt, tone, stockHref, cls, todayISO, copyText, STATIC, store } from '../lib.js';
 import {
   Icon, Badges, Empty, Callout, PageHead, SectionHead, PageLoading, JobControl, SessionBadge, useQuotes, quoteSymbols, livePosition,
-  PositionCard, RightsCard, ownerText,
+  PositionCard, RightsCard, ownerText, resultText,
 } from '../ui.js';
 import { t, isAr, tn } from '../i18n.js';
 
@@ -81,6 +81,11 @@ function Changes({ ch, positions }) {
     }
     for (const x of c.actions || []) items.push(html`<span>${t(x.label)}${x.effective ? ` · ${fmt.date(x.effective, false)}` : ''}</span>`);
     for (const m of c.owners || []) items.push(html`<span dir="auto">${ownerText(m)}</span>`);
+    for (const x of c.insiders || []) {
+      items.push(html`<span>${t(x.side === 'buy' ? 'An insider bought {n} shares at {p}' : 'An insider sold {n} shares at {p}', {
+        n: fmt.int(x.shares), p: fmt.price(x.price) })} · ${fmt.date(x.date, false)}</span>`);
+    }
+    for (const r of c.results || []) items.push(html`<span>${resultText(r)}</span>`);
     for (const n of c.news || []) {
       items.push(html`<a href=${n.url} target="_blank" rel="noopener" dir="auto"><span class=${cls('dot', DOT[n.tone])}>●</span> ${n.title}</a>`);
     }
@@ -91,7 +96,7 @@ function Changes({ ch, positions }) {
       ${ch && ch.since && html`<span class="right faint">${t('since {date}', { date: fmt.date(ch.since, false) })}</span>`}</div>
     ${rows.length ? html`<div class="changes">${rows.map(r => html`<div class="change" key=${r.sym}>
         <a class="sym" href=${stockHref(r.sym)}>${r.sym}</a><div class="items">${r.items}</div></div>`)}</div>`
-      : html`<p class="muted" style="font-size:13px">${t('Nothing new: no headlines, dividends, owner moves or stop changes.')}</p>`}
+      : html`<p class="muted" style="font-size:13px">${t('Nothing new: no headlines, dividends, owner moves, results or stop changes.')}</p>`}
   </div></section>`;
 }
 

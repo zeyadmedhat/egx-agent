@@ -158,7 +158,9 @@ def test_update_reads_every_source_and_one_down_doesnt_stop_the_others(tmp_path)
     res = news.update(conn, first=["MHOT"], budget_s=60, fetcher=f)
     assert res["actions"] == 6 and res["stocks"] == 3       # a new database: Mubasher's whole list, and the hand-kept line
     assert [a["kind"] for a in news.actions(conn, "ABUK")] == ["bonus"]               # ABUK_r1's line is ABUK's
-    assert set(res["failed"]) == {"Al Borsa News", "Daily News Egypt", "Mubasher latest news"}
+    assert set(res["failed"]) == {"Al Borsa News", "Daily News Egypt", "Mubasher latest news",   # and its whole-market lists
+                                  "Mubasher buyers and sellers", "Mubasher insider trades", "Mubasher results",
+                                  "Mubasher announcements", "Mubasher fair values"}
     stock_pages = [p["companyId"] for u, p in f.asked if "tadawuly/news/all" in u]
     assert stock_pages[0] == 2                                                         # MHOT: today's signals first
     assert {n["symbol"] for n in news.recent_news(conn, days=3650)} >= {"COMI", "MHOT", "ABUK"}

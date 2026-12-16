@@ -31,7 +31,7 @@ import yaml
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from egx_agent import breadth, config, corporate, db, holidays, record, scan
-from egx_agent.data import dividends, prices, shariah
+from egx_agent.data import dividends, mubasher, prices, shariah
 
 from . import views
 
@@ -146,6 +146,7 @@ def public_data(conn, cfg: dict, telegram: dict | None = None, scan_url: str | N
                           **breadth.verdict(b, m.get("egx30_off", m.get("risk_off")) if m else None)} if b else None,
         "mood_today": views.mood_brief(d),
         "changes": views.stock_changes(d),     # Home picks the stocks you hold
+        "buy_sell": mubasher.latest_buy_sell(conn),   # each stock's buyers and sellers: your positions show them
         "week": views.week_recap(d),           # Home's This week card: the browser picks your stocks
         "strategy": strategy_settings(cfg),
         "personal_defaults": {k: SITE_DEFAULTS.get(k, config.DEFAULTS[k]) for k in personal_keys()},

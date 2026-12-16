@@ -40,7 +40,8 @@ const HOW = 'EGX doesn\'t publish who bought or sold each stock. So we follow th
   + 'traded on a day the stock closed higher counts as money in. On a day it closed lower, as money out. '
   + '"Usual" is the average of the 60 sessions before. Whales: big blocks of shares traded in one go, '
   + 'taken from each stock\'s headlines. And big owners (1% or more) whose stake moved, from the owners '
-  + 'lists (read about once a month). Only deals in the news are here, so some are missing. This shows '
+  + 'lists (read about once a month). And insiders\' own trades of 20 million pounds or more, from Mubasher. '
+  + 'Only deals in the news are here, so some are missing. This shows '
   + 'where money went, not where it will go. The agent\'s signals don\'t use it. Not advice.';
 
 // The whole market: what was traded against usual, and how it split between rising and falling stocks.
