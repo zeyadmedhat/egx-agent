@@ -1,9 +1,10 @@
 """News and corporate actions (dividends, bonus shares, rights issues) for every EGX stock, from reliable sources.
 
-- Mubasher (mubasher.info): its corporate-actions list, taken from the exchange's filings, with the day each one
-  was announced and its ex-date (every EGX company, back to 2005), plus each stock's own news page in Arabic and
-  English and the latest Egypt market news. Mubasher asks robots to wait 5 seconds between pages, so each run
-  reads only some stock pages: today's signals first, then the ones read longest ago.
+- Mubasher (mubasher.info), from the data feed its new site (Nov 2026) is drawn from: its corporate-actions list,
+  taken from the exchange's filings, with the day each one was announced and its ex-date (every EGX company), the
+  latest Egypt news with the stocks each headline names, and each stock's own news in Arabic and English. One
+  request every 5 seconds, so each run reads only some stocks' news: today's signals first, then the ones read
+  longest ago. (Mubasher's English Egypt news mostly stopped in Oct 2026; the Arabic is daily.)
 - Reuters and Zawya, through TradingView's news feed: tagged to the exact stock.
 - Al Borsa News (Arabic) and Daily News Egypt (English): general market and economy news, from their RSS feeds.
 
@@ -35,8 +36,16 @@ CAIRO = ZoneInfo("Africa/Cairo")
 UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/128.0 Safari/537.36")
 MUBASHER = {"ar": "https://www.mubasher.info", "en": "https://english.mubasher.info"}
-MUBASHER_DELAY = 5.0          # seconds between pages on each Mubasher site (their robots.txt Crawl-delay)
-CA_PAGE = 500                 # corporate actions per request (the whole history is ~13 pages)
+MUBASHER_DELAY = 5.0          # seconds between pages on each Mubasher site (their old robots.txt Crawl-delay; kept)
+# Mubasher's new site (live 13 Nov 2026) draws its pages in the browser from this data feed; the old pages' HTML
+# stopped carrying the news and owners then. "CASE" is EGX's code in it.
+API = "https://www.mubasher.info/api/v1"
+API_HEADERS = {"Accept": "application/json", "Exchange-Code": "CASE", "PLATFORM": "web"}
+LATEST_PAGE = 100             # headlines in one read of the latest Egypt news (about 6 days of Arabic ones)
+LATEST_PAGES = 8              # more are read only while every headline on one is new: fills a gap of about 7 weeks
+CA_PAGE = 50                  # corporate actions per request (the most the feed gives; the whole list is ~63)
+CA_PAGES = 4                  # newest first, down to a month before the last one stored
+CA_GAP = timedelta(days=30)
 TV_NEWS = "https://news-headlines.tradingview.com/v2/headlines"
 TV_PROVIDERS = {"reuters": "Reuters", "zawya": "Zawya", "dow-jones": "Dow Jones", "lse": "LSE filings"}
 TV_MAX_SYMBOLS = 3         # a story tagged to more stocks than this is a market round-up, kept as market news
@@ -50,9 +59,8 @@ MUBASHER_PAGE = 25            # headlines on one of a stock's news pages
 MUBASHER_PAGES = 3            # a stock's older pages are read too while every headline on one was new (the first time)
 SOON_DAYS = 30                # a stock with a dividend, bonus shares or a rights issue going ex this soon is read early
 REREAD_H = 12                 # ... unless its pages were read in the last 12 hours
-# A few stocks' pages are always an error on Mubasher's side (AMII, ANFI, GOUR in Oct 2026): they go to the back of
+# A few stocks' news is always an error on Mubasher's side (AMII, ANFI, GOUR in Oct 2026): they go to the back of
 # the queue. Before, three of them in a row stopped every run as if the site were down, from 29 Sep 2026.
-BROKEN = (404, 500)
 BROKEN_RUN = 10               # ... unless this many in a row are: then the site is down
 MAC_FRESH = timedelta(days=3)  # how long a Mac file stands in for Mubasher's owners lists (app/macfeed.py)
 KEEP_DAYS = 730               # market news older than this is dropped; a stock's own news is kept
@@ -65,6 +73,15 @@ KINDS = {
     "Capital Reduction - Cancellation Of Treasury Stock": "treasury_cancel", "Stock Consolidation": "consolidation",
     "Capital Reduction - Decreaseing Total Number Of Shares": "reduction",
     "Capital Reduction - Redusing Par Value": "reduction",
+}
+# The new feed's names for them -> the old list's (the stored history uses those; same name, same line)
+CA_TYPES = {
+    "Cash Dividend": "Cash Dividends", "Bonus Shares": "Bonus Shares Distribution",
+    "Right Issue": "Capital Increase - Rights Issue", "Non-Public Offering": "Capital Increase - Private Placement",
+    "Treasury Stock Cancellation": "Capital Reduction - Cancellation Of Treasury Stock",
+    "Reverse Split": "Stock Consolidation", "Par Value Reduction": "Capital Reduction - Redusing Par Value",
+    "Reducing Shares": "Capital Reduction - Decreaseing Total Number Of Shares",
+    "Amending Articles of Incorporation": "Amending articles of incorporation",
 }
 KIND_LABELS = {
     "dividend": "Cash dividend", "bonus": "Bonus shares", "split": "Stock split", "rights": "Rights issue",
@@ -116,46 +133,10 @@ def classify(title: str) -> tuple[list[str], int]:
 
 
 # ------------------------------------------------------------------ dates
-EN_MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august",
-                                          "september", "october", "november", "december"], 1)}
-AR_MONTHS = {"يناير": 1, "فبراير": 2, "مارس": 3, "أبريل": 4, "إبريل": 4, "ابريل": 4, "مايو": 5, "يونيو": 6,
-             "يوليو": 7, "أغسطس": 8, "اغسطس": 8, "سبتمبر": 9, "أكتوبر": 10, "اكتوبر": 10, "نوفمبر": 11, "ديسمبر": 12}
-_DATE_RE = re.compile(r"^(\d{1,2})\s+(\S+)(?:\s+(\d{4}))?(?:\s+(\d{1,2}):(\d{2})\s*(AM|PM|ص|م))?")
-_AGO_RE = re.compile(r"(\d+)?\s*(minute|min|hour|day|دقيقة|دقائق|ساعة|ساعات|ساعتين|يوم|أيام|يومين)", re.I)
 
 
 def _now() -> datetime:
     return datetime.now(CAIRO).replace(tzinfo=None)
-
-
-def parse_date(text: str, now: datetime | None = None) -> datetime | None:
-    """Mubasher's dates, in Cairo time: "25 March 01:26 PM", "28 December 2025 03:23 PM", "24 سبتمبر 11:25 ص",
-    "13 May 2025", or "4 ساعات مضت" / "11 minutes ago". A date without a year is the latest one not in the future."""
-    now = now or _now()
-    text = html.unescape(text or "").strip()
-    m = _DATE_RE.match(text)
-    if m:
-        day, month, year, hh, mm, ampm = m.groups()
-        month_n = EN_MONTHS.get(month.lower()) or AR_MONTHS.get(month)
-        if month_n:
-            h = int(hh) % 12 + (12 if ampm in ("PM", "م") else 0) if hh else 0
-            try:
-                d = datetime(int(year or now.year), month_n, int(day), h, int(mm or 0))
-            except ValueError:
-                return None
-            if not year and d > now + timedelta(days=1):
-                d = d.replace(year=d.year - 1)
-            return d
-    m = _AGO_RE.search(text)
-    if m and ("ago" in text.lower() or "مضت" in text or "منذ" in text):
-        n = int(m.group(1) or (2 if m.group(2) in ("ساعتين", "يومين") else 1))
-        unit = m.group(2).lower()
-        if unit.startswith(("min", "دقي", "دقا")):
-            return now - timedelta(minutes=n)
-        if unit.startswith(("hour", "ساع")):
-            return now - timedelta(hours=n)
-        return now - timedelta(days=n)
-    return None
 
 
 def _iso(d: datetime) -> str:
@@ -188,48 +169,49 @@ class Fetcher:
             self.last[host] = time.monotonic()
 
 
-def _mubasher_symbol(url: str) -> str:
-    return url.rstrip("/").rsplit("/", 1)[-1].split("_")[0]
+def api(f: Fetcher, path: str, lang: str = "en", **params):
+    """The `data` of one answer from Mubasher's feed (raises when it refuses or says something went wrong)."""
+    r = f.get(f"{API}/{path}", params=params or None, headers={**API_HEADERS, "Accept-Language": lang})
+    r.raise_for_status()
+    body = r.json()
+    if body.get("status") != 200:
+        raise RuntimeError(f"Mubasher {path}: {body.get('message')}")
+    return body.get("data")
 
 
-def _ca_date(text: str | None) -> str | None:
-    d = parse_date(text) if text else None
-    return d.date().isoformat() if d else None
-
-
-def fetch_corporate_actions(f: Fetcher, pages: int) -> list[dict]:
+def fetch_corporate_actions(f: Fetcher, pages: int, stop: str = "") -> list[dict]:
+    """Mubasher's corporate actions, newest announced first: `pages` pages, or fewer once one reaches `stop`."""
     rows = []
     for p in range(pages):
-        r = f.get(f"{MUBASHER['en']}/api/1/corporate-actions",
-                  params={"country": "eg", "start": p * CA_PAGE, "size": CA_PAGE})
-        r.raise_for_status()
-        data = r.json()
-        for x in data.get("rows", []):
-            ann, eff = _ca_date(x.get("announcedAt")), _ca_date(x.get("effectiveFrom"))
+        data = api(f, "tadawuly/countries/corporate-action", page=p, size=CA_PAGE, sort="announcementDate", desc="true")
+        for x in data.get("content") or []:
+            ann, eff = x.get("announcementDateIso") or "", x.get("effectiveFromIso") or ""
             if eff and ann and ann > eff:
                 ann = eff          # a few are dated after the ex-date: it was public by then at the latest
-            note = (x.get("description") or "").strip()
-            rows.append({"symbol": _mubasher_symbol(x.get("url", "")), "type": x.get("type") or "",
-                         "kind": KINDS.get(x.get("type"), "other"), "announced": ann or "", "effective": eff or "",
-                         "note": note if len(note) > 30 else ""})
-        if p + 1 >= int(data.get("numberOfPages") or 1):
+            typ = CA_TYPES.get(x.get("actionType"), x.get("actionType") or "")
+            note = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", x.get("description") or ""))).strip()
+            rows.append({"symbol": (x.get("symbol") or "").split("_")[0], "type": typ, "kind": KINDS.get(typ, "other"),
+                         "announced": ann, "effective": eff, "note": note if len(note) > 30 else ""})
+        if data.get("isLast") or (stop and rows and rows[-1]["announced"] and rows[-1]["announced"] < stop):
             break
     return rows
 
 
-_BLOCK_RE = re.compile(
-    r'mi-article-media-block__date">([^<]*)</span>\s*<a class="mi-article-media-block__title" href="(/news/(\d+)[^"]*)"'
-    r'>([^<]*)</a>', re.S)
-
-
-def parse_mubasher(page: str, lang: str, now: datetime | None = None) -> list[dict]:
+def parse_api_news(rows: list[dict], known: set[str] | None = None) -> list[dict]:
+    """Headlines from the feed. With `known` (the EGX symbols), each is tagged to the stocks it names, or is market
+    news ("") when it names none or more than TV_MAX_SYMBOLS of them."""
     out = []
-    for date_s, path, nid, title in _BLOCK_RE.findall(page):
-        d = parse_date(date_s, now)
-        title = html.unescape(title).strip()
-        if d and title:
-            out.append({"id": f"mubasher:{nid}", "source": "mubasher", "lang": lang, "published": _iso(d),
-                        "title": title, "url": MUBASHER[lang] + path})
+    for x in rows:
+        lang, nid, ts = (x.get("lang") or "").lower(), x.get("newsId"), x.get("publishDate")
+        title = html.unescape(x.get("headline") or "").strip()
+        if lang not in MUBASHER or not (nid and title and ts):
+            continue
+        item = {"id": f"mubasher:{nid}", "source": "mubasher", "lang": lang, "published": _iso(_cairo(ts / 1000)),
+                "title": title, "url": f"{MUBASHER[lang]}/news/{nid}"}
+        if known is not None:
+            syms = [s for s in dict.fromkeys(x.get("stockCodes") or []) if s in known]
+            item["symbols"] = syms if 0 < len(syms) <= TV_MAX_SYMBOLS else [""]
+        out.append(item)
     return out
 
 
@@ -332,20 +314,33 @@ KNOWN_ACTIONS = [
 
 
 def update_actions(conn: sqlite3.Connection, fetcher: Fetcher | None = None) -> int:
-    """The corporate actions the prediction model and the site need. Mubasher's list has wanted a login since
-    14 Nov 2026 (its API answers 401), so new ones come from TradingView (tv_actions); the hand-kept ones stay. A
-    database without Mubasher's history gets nothing: a few lines aren't the history the model learns from."""
-    if not conn.execute("SELECT 1 FROM corp_actions LIMIT 1").fetchone():
-        return 0
-    return save_corporate_actions(conn, KNOWN_ACTIONS) + tv_actions(conn)
+    """The corporate actions the prediction model and the site need, from Mubasher's list: its newest pages, down to
+    a month before the last line it gave (its whole list for a new database), and the hand-kept ones. Its old list
+    wanted a login from 14 Nov 2026; the new site's feed gives it again (Dec 2026). TradingView's stand-ins for
+    the weeks between (tv_actions) go once Mubasher has the same action. Returns how many lines it added or dropped."""
+    last = conn.execute("SELECT MAX(announced) FROM corp_actions WHERE type NOT LIKE '%(TradingView)'").fetchone()[0]
+    stop = (date.fromisoformat(last[:10]) - CA_GAP).isoformat() if last else ""
+    rows = fetch_corporate_actions(fetcher or Fetcher(), CA_PAGES if stop else 100, stop)
+    n = save_corporate_actions(conn, KNOWN_ACTIONS + [r for r in rows if (r["announced"] or "9") >= stop])
+    gone = conn.execute(
+        "DELETE FROM corp_actions WHERE type LIKE '%(TradingView)' AND EXISTS (SELECT 1 FROM corp_actions m "
+        "WHERE m.symbol = corp_actions.symbol AND m.type NOT LIKE '%(TradingView)' AND m.effective != '' "
+        "AND ABS(julianday(m.effective) - julianday(corp_actions.effective)) <= 7 AND (m.kind = corp_actions.kind "
+        "OR (corp_actions.kind IN ('bonus', 'consolidation') AND m.kind IN ('bonus', 'split', 'rights', 'consolidation'))))"
+    ).rowcount
+    conn.commit()
+    return n + gone
 
 
 def tv_actions(conn: sqlite3.Connection) -> int:
     """New corporate actions from what TradingView already gives the agent, since Mubasher's list stopped: its cash
     dividends (data/dividends.py: ex-date, amount) and its re-based price histories (prices.py price_events: a factor
     above 1 is bonus shares or a split, below 1 a reverse split). A re-base can be a rights issue too; TradingView
-    can't tell them apart, so it's stored as bonus shares. Returns how many were new."""
-    last = conn.execute("SELECT MAX(first_seen) FROM corp_actions WHERE type NOT LIKE '%(TradingView)'").fetchone()[0]
+    can't tell them apart, so it's stored as bonus shares. Returns how many were new (none without Mubasher's history:
+    a few lines aren't the history the model learns from)."""
+    if not conn.execute("SELECT 1 FROM corp_actions WHERE type NOT LIKE '%(TradingView)' LIMIT 1").fetchone():
+        return 0
+    last =conn.execute("SELECT MAX(first_seen) FROM corp_actions WHERE type NOT LIKE '%(TradingView)'").fetchone()[0]
     # from two weeks before Mubasher's last new line; one it (or a hand-kept line) already has, within a week, is skipped
     since = (datetime.fromisoformat(last) - timedelta(days=14)).date().isoformat() if last else ""
     have = [(r[0], r[1], r[2]) for r in conn.execute("SELECT symbol, kind, effective FROM corp_actions WHERE effective != ''")]
@@ -394,8 +389,9 @@ def update(conn: sqlite3.Connection, first: Iterable[str] = (), budget_s: float 
             res["failed"].append(name)
             return None
 
-    say("Dividends and bonus shares (TradingView)…")
-    res["actions"] = attempt("Corporate actions (TradingView)", lambda: update_actions(conn, f)) or 0
+    say("Dividends, bonus shares and rights issues (Mubasher)…")
+    res["actions"] = attempt("Corporate actions (Mubasher)", lambda: update_actions(conn, f)) or 0
+    res["actions"] += attempt("Corporate actions (TradingView)", lambda: tv_actions(conn)) or 0
 
     say("Reuters and Zawya (TradingView)…")
     items = attempt("Reuters/Zawya", lambda: fetch_tv(f))
@@ -405,10 +401,21 @@ def update(conn: sqlite3.Connection, first: Iterable[str] = (), budget_s: float 
         items = attempt(SOURCES[source], lambda: fetch_feed(f, source))
         if items:
             res["new"] += save_news(conn, items)
+    # Mubasher's latest Egypt news, each headline on the stocks it names: newest first, further back only while a
+    # whole page is new (a run after a gap fills it)
+    known = {r[0] for r in conn.execute("SELECT symbol FROM stocks")}
     for lang in ("ar", "en"):
-        page = attempt("Mubasher latest news", lambda: f.get(f"{MUBASHER[lang]}/news/eg/now/latest").text)
-        if page:
-            res["new"] += save_news(conn, parse_mubasher(page, lang))
+        for page in range(LATEST_PAGES):
+            data = attempt("Mubasher latest news",
+                           lambda: api(f, f"news/all/{page}/{LATEST_PAGE}", lang, version="v2"))
+            rows = (data or {}).get("content") or []
+            items = parse_api_news(rows, known)
+            ids = [it["id"] for it in items]
+            had = conn.execute(f"SELECT COUNT(DISTINCT id) FROM news WHERE id IN ({','.join('?' * len(ids))})",
+                               ids).fetchone()[0] if ids else 0
+            res["new"] += save_news(conn, items)
+            if had or len(rows) < LATEST_PAGE:
+                break
 
     # Each stock's own pages: today's signals and the stocks with a dividend, bonus shares or a rights issue going ex
     # soon first (unless read in the last few hours), then the ones read longest ago. The first time a stock is read,
@@ -426,9 +433,11 @@ def update(conn: sqlite3.Connection, first: Iterable[str] = (), budget_s: float 
     first = [s for s in dict.fromkeys([*first, *soon]) if s in symbols and checked.get(s, {}).get("mubasher", "") < recent]
     order = first + sorted((s for s in symbols if s not in first),
                            key=lambda s: checked.get(s, {}).get("mubasher", ""))
+    ids = attempt("Mubasher stock pages", lambda: {x["symbol"]: x["id"] for x in api(
+        f, "tadawuly/lookup/companyProfiles", page=0, size=1000) or []}) or {}   # the feed asks by its own company id
     start = time.monotonic()
     misses = broke = 0
-    for sym in order:
+    for sym in order if ids else []:
         if time.monotonic() - start >= budget_s:      # 0: the stock pages wait for a later run
             break
         say(f"News for {sym}…")
@@ -438,19 +447,20 @@ def update(conn: sqlite3.Connection, first: Iterable[str] = (), budget_s: float 
             if items is not None:
                 res["new"] += save_news(conn, items)
                 state["tv"] = datetime.now().isoformat(timespec="seconds")
-        ok, bad = True, False
-        for lang in ("ar", "en"):
-            for page in range(1, MUBASHER_PAGES + 1):      # .../news, .../news/2, ...
-                url = f"{MUBASHER[lang]}/markets/EGX/stocks/{sym}/news" + (f"/{page}" if page > 1 else "")
-                r = attempt("Mubasher stock pages", lambda: f.get(url))
-                if r is None or r.status_code != 200:
-                    bad = bad or (r is not None and page == 1 and r.status_code in BROKEN)
-                    ok = ok and page > 1
+        ok, bad = sym in ids, sym not in ids          # a stock Mubasher doesn't list goes to the back of the queue
+        for lang in ("ar", "en") if ok else ():
+            for page in range(MUBASHER_PAGES):
+                try:
+                    data = api(f, f"tadawuly/news/all/{page}/{MUBASHER_PAGE}", lang, version="v2", newsType=1,
+                               companyId=ids[sym])
+                except Exception as exc:     # it answered that it can't (bad), or it didn't answer (a miss)
+                    bad = bad or (page == 0 and isinstance(exc, RuntimeError))
+                    ok = ok and page > 0
                     break
-                items = parse_mubasher(r.text, lang)
+                items = [it for it in parse_api_news(data.get("content") or []) if it["lang"] == lang]
                 new = save_news(conn, items, sym)
                 res["new"] += new
-                if len(items) < MUBASHER_PAGE or new < len(items):     # the last page, or it reached what we have
+                if len(data.get("content") or []) < MUBASHER_PAGE or new < len(items):   # the last page, or what we have
                     break
         if ok or bad:                  # a page Mubasher can't show goes to the back of the queue, like a read one
             state["mubasher"] = datetime.now().isoformat(timespec="seconds")

@@ -12,21 +12,6 @@ from egx_agent.data import news
 NOW = datetime(2026, 9, 28, 18, 0)
 
 
-def test_mubasher_dates():
-    p = lambda s: news.parse_date(s, NOW)
-    assert p("25 March 01:26 PM") == datetime(2026, 3, 25, 13, 26)
-    assert p("28 December 2025 03:23 PM") == datetime(2025, 12, 28, 15, 23)
-    assert p("24 November 2025 00:07 PM") == datetime(2025, 11, 24, 12, 7)
-    assert p("24 سبتمبر 11:25 ص") == datetime(2026, 9, 24, 11, 25)
-    assert p("7 سبتمبر 04:26 م") == datetime(2026, 9, 7, 16, 26)
-    assert p("15 December 09:00 AM") == datetime(2025, 12, 15, 9, 0)      # no year and later than today: last year
-    assert p("13 May 2025") == datetime(2025, 5, 13)
-    assert p("4 ساعات مضت") == NOW - timedelta(hours=4)
-    assert p("11 دقائق مضت") == NOW - timedelta(minutes=11)
-    assert p("3 hours ago") == NOW - timedelta(hours=3)
-    assert p("") is None and p("soon") is None
-
-
 @pytest.mark.parametrize("title, tags, tone", [
     ("CIB's consolidated profits leap to EGP 17.8bn in Q1-26", {"results"}, 1),
     ("Juhayna's net profit falls 20% in H1", {"results"}, -1),
@@ -43,21 +28,29 @@ def test_headline_tags_and_tone(title, tags, tone):
     assert tags <= set(got_tags) and got_tone == tone
 
 
-MUBASHER_PAGE = """
-<div class="mi-article-media-block__content"> <span class="mi-article-media-block__date">24 سبتمبر 11:25 ص</span>
- <a class="mi-article-media-block__title" href="/news/4676348/-CIB-%D9%8A%D9%85%D9%88%D9%84/">&quot;CIB&quot; يمول توسعات</a>
- <div class="mi-article-media-block__text">…</div></div>
-<div class="mi-article-media-block__content"> <span class="mi-article-media-block__date">28 December 2025 03:23 PM</span>
- <a class="mi-article-media-block__title" href="/news/4541222/Egypt-closes-2025/">Egypt closes 2025 as best-performing market</a></div>
-"""
+def _feed(data):
+    return {"status": 200, "data": data}
 
 
-def test_mubasher_page():
-    rows = news.parse_mubasher(MUBASHER_PAGE, "ar", NOW)
-    assert [(r["id"], r["published"], r["title"]) for r in rows] == [
-        ("mubasher:4676348", "2026-09-24T11:25", '"CIB" يمول توسعات'),
-        ("mubasher:4541222", "2025-12-28T15:23", "Egypt closes 2025 as best-performing market")]
-    assert rows[0]["url"].startswith("https://www.mubasher.info/news/4676348/")
+def _news(nid, title, lang="AR", ts=1790573914000, codes=("COMI",)):
+    return {"newsId": nid, "lang": lang, "publishDate": ts, "headline": title, "stockCodes": list(codes),
+            "countryCodes": ["EG"]}
+
+
+def test_mubasher_feed_headlines_are_tagged_to_the_stocks_they_name():
+    rows = [_news(4676348, "&quot;CIB&quot; يمول توسعات"),
+            _news(2, "Egypt closes 2025 as best-performing market", "EN", codes=()),
+            _news(3, "Most markets gain", "EN", codes=("COMI", "ABUK", "MHOT", "SWDY")),
+            _news(4, "Aramco results", "EN", codes=("2222",)),
+            _news(5, "", "AR"), _news(6, "Le titre", "FR")]
+    got = news.parse_api_news(rows, {"COMI", "ABUK", "MHOT", "SWDY"})
+    assert [(r["id"], r["lang"], r["title"], r["symbols"]) for r in got] == [
+        ("mubasher:4676348", "ar", '"CIB" يمول توسعات', ["COMI"]),
+        ("mubasher:2", "en", "Egypt closes 2025 as best-performing market", [""]),
+        ("mubasher:3", "en", "Most markets gain", [""]),                 # more than 3 stocks: a round-up
+        ("mubasher:4", "en", "Aramco results", [""])]                    # not an EGX stock: market news
+    assert got[0]["published"] == "2026-09-28T08:38" and got[0]["url"] == "https://www.mubasher.info/news/4676348"
+    assert "symbols" not in news.parse_api_news(rows[:1])[0]               # a stock's own news: stored on it
 
 
 class Resp:
@@ -81,6 +74,8 @@ class FakeFetcher:
         self.routes, self.asked = routes, []
 
     def get(self, url, polite=True, params=None, **kw):
+        if "headers" in kw:                     # Mubasher's feed: the language asked for, for the answers below
+            params = dict(params or {}, _lang=kw["headers"]["Accept-Language"])
         self.asked.append((url, params))
         for key, body in self.routes.items():
             if key in url:
@@ -121,54 +116,77 @@ def _market(tmp_path):
 
 
 def _ca(sym, typ, ann, eff):
-    return {"name": sym, "url": f"/markets/EGX/stocks/{sym}", "type": typ, "announcedAt": ann, "effectiveFrom": eff,
-            "description": "Cash Dividend"}
+    return {"symbol": sym, "actionType": typ, "announcementDateIso": ann, "effectiveFromIso": eff, "description": None}
 
 
 CA_ROWS = [
-    _ca("MHOT", "Cash Dividends", "17 September 2026", "13 October 2026"),
-    _ca("ABUK_r1", "Bonus Shares Distribution", "24 February 2026", "07 October 2026"),
-    _ca("COMI", "Cash Dividends", "24 March 2025", "08 April 2025"),
-    _ca("COMI", "Cash Dividends", "10 April 2024", "08 April 2024"),                 # dated after its ex-date
-    _ca("COMI", "Change trading symnol", "01 March 2021", None),
+    _ca("MHOT", "Cash Dividend", "2026-09-17", "2026-10-13"),
+    _ca("ABUK_r1", "Bonus Shares", "2026-02-24", "2026-10-07"),
+    _ca("COMI", "Cash Dividend", "2025-03-24", "2025-04-08"),
+    _ca("COMI", "Cash Dividend", "2024-04-10", "2024-04-08"),                 # dated after its ex-date
+    _ca("COMI", "Changing Trading Symbol", "2021-03-01", None),
 ]
+IDS = _feed([{"symbol": s, "id": i} for i, s in enumerate(("COMI", "MHOT", "ABUK"), 1)])   # Mubasher's company ids
+SYM = {1: "COMI", 2: "MHOT", 3: "ABUK"}
+
+
+def _actions(rows):
+    return _feed({"content": rows, "isLast": True})
 
 
 def _load_actions(conn):
-    f = FakeFetcher({"corporate-actions": {"rows": CA_ROWS, "numberOfPages": 1}})
+    f = FakeFetcher({"corporate-action": _actions(CA_ROWS)})
     return news.save_corporate_actions(conn, news.fetch_corporate_actions(f, 1))
+
+
+def _items(ids, sym, lang):
+    """A stock's own news in the language asked for (Arabic here; nothing in English)."""
+    return [_news(i, f"Headline {i}", codes=(sym,)) for i in ids] if lang == "ar" else []
 
 
 def test_update_reads_every_source_and_one_down_doesnt_stop_the_others(tmp_path):
     conn = _market(tmp_path)
     f = FakeFetcher({
-        "corporate-actions": {"rows": CA_ROWS, "numberOfPages": 1},
+        "corporate-action": _actions(CA_ROWS),
         "news-headlines": lambda params: _tv([_tv_item(params.get("symbol", "market"),
                                                        "CIB posts 7% rise in Q1 net profit", ["EGX:COMI"])]),
-        "english.mubasher.info/markets": "<html>no news</html>",
-        "www.mubasher.info/markets": MUBASHER_PAGE,
-        # the RSS feeds and Mubasher's latest-news pages are down
+        "lookup/companyProfiles": IDS,
+        "tadawuly/news/all/": lambda p: _feed({"content": _items([100 + p["companyId"]], SYM[p["companyId"]],
+                                                                 p["_lang"])}),
+        # the RSS feeds and Mubasher's latest Egypt news are down
     })
     res = news.update(conn, first=["MHOT"], budget_s=60, fetcher=f)
-    # Mubasher's corporate-actions list wants a login since Nov 2026: not asked; the hand-kept lines (and TradingView's,
-    # none here) instead
-    assert res["actions"] == 0 and res["stocks"] == 3                         # a new database: no history to add to
-    assert not [u for u, _ in f.asked if "corporate-actions" in u]
+    assert res["actions"] == 6 and res["stocks"] == 3       # a new database: Mubasher's whole list, and the hand-kept line
+    assert [a["kind"] for a in news.actions(conn, "ABUK")] == ["bonus"]               # ABUK_r1's line is ABUK's
     assert set(res["failed"]) == {"Al Borsa News", "Daily News Egypt", "Mubasher latest news"}
-    stock_pages = [u for u, _ in f.asked if "/markets/EGX/stocks/" in u]
-    assert stock_pages[0].endswith("/MHOT/news")                                 # today's signals first
+    stock_pages = [p["companyId"] for u, p in f.asked if "tadawuly/news/all" in u]
+    assert stock_pages[0] == 2                                                         # MHOT: today's signals first
     assert {n["symbol"] for n in news.recent_news(conn, days=3650)} >= {"COMI", "MHOT", "ABUK"}
     checked = json.loads(db.get_meta(conn, "news_checked"))
     assert set(checked) == {"COMI", "MHOT", "ABUK"} and all("tv" in v and "mubasher" in v for v in checked.values())
-    # the next run: the corporate actions again, but no second year of Reuters/Zawya per stock
+    # the next run: the corporate actions again (nothing new), but no second year of Reuters/Zawya per stock
     f.asked.clear()
     assert news.update(conn, budget_s=60, fetcher=f)["actions"] == 0
     assert not [p for u, p in f.asked if p and "symbol" in p]
 
 
-def _page(ids):
-    return "".join(f'<span class="mi-article-media-block__date">24 September 2026 11:25 AM</span> '
-                   f'<a class="mi-article-media-block__title" href="/news/{i}/x">Headline {i}</a>' for i in ids)
+def test_the_latest_egypt_news_reads_back_until_a_page_has_one_it_knows(tmp_path):
+    conn = _market(tmp_path)
+    pages = {"0": [_news(1, "خبر 1"), _news(2, "خبر 2", codes=())], "1": [_news(3, "خبر 3"), _news(4, "خبر 4")],
+             "2": [_news(5, "خبر 5", codes=("ABUK", "MHOT"))]}
+    f = FakeFetcher({f"/news/all/{k}/": _feed({"content": v}) for k, v in pages.items()})
+    read = lambda: [u.split("/news/all/")[1] for u, p in f.asked if "/news/all/" in u and p["_lang"] == "ar"]
+    news.LATEST_PAGE, before = 2, news.LATEST_PAGE
+    try:
+        news.update(conn, budget_s=0, fetcher=f)
+        assert read() == ["0/2", "1/2", "2/2"]                     # all new: back to the last page (a short one)
+        got = {(n["title"], n["symbol"]) for n in news.recent_news(conn, days=3650)}
+        assert {("خبر 1", "COMI"), ("خبر 2", ""), ("خبر 5", "ABUK"), ("خبر 5", "MHOT")} <= got
+        f.asked.clear()
+        news.update(conn, budget_s=0, fetcher=f)
+        assert read() == ["0/2"]                                    # page 0 has ones it knows: done
+    finally:
+        news.LATEST_PAGE = before
 
 
 def test_a_stock_going_ex_soon_comes_early_and_a_new_stocks_older_pages_are_read(tmp_path):
@@ -176,38 +194,40 @@ def test_a_stock_going_ex_soon_comes_early_and_a_new_stocks_older_pages_are_read
     soon = (date.today() + timedelta(days=5)).isoformat()
     news.save_corporate_actions(conn, [{"symbol": "MHOT", "kind": "rights", "type": "Capital Increase - Rights Issue",
                                         "announced": "2026-09-01", "effective": soon, "note": ""}])
-    f = FakeFetcher({"corporate-actions": {"rows": [], "numberOfPages": 1}, "news-headlines": _tv([]),
-                     "english.mubasher.info/markets": "<html>no news</html>",
-                     "MHOT/news/2": _page(range(100, 105)), "MHOT/news": _page(range(25)),
-                     "www.mubasher.info/markets": MUBASHER_PAGE})
+    f = FakeFetcher({"corporate-action": _actions([]), "news-headlines": _tv([]), "lookup/companyProfiles": IDS,
+                     "tadawuly/news/all/1/": lambda p: _feed({"content": _items(
+                         range(100, 105) if p["companyId"] == 2 else [], "MHOT", p["_lang"])}),
+                     "tadawuly/news/all/": lambda p: _feed({"content": _items(
+                         range(1, 26) if p["companyId"] == 2 else [200 + p["companyId"]], SYM[p["companyId"]], p["_lang"])})})
     news.update(conn, first=["COMI"], budget_s=60, fetcher=f)
-    pages = [u.split("/stocks/")[1] for u, _ in f.asked if "www.mubasher.info/markets" in u]
-    assert pages == ["COMI/news", "MHOT/news", "MHOT/news/2", "ABUK/news"]     # the signal, then the one going ex
+    pages = [(SYM[p["companyId"]], u.split("/news/all/")[1].split("/")[0]) for u, p in f.asked
+             if "tadawuly/news/all" in u and p["_lang"] == "ar"]
+    assert pages == [("COMI", "0"), ("MHOT", "0"), ("MHOT", "1"), ("ABUK", "0")]   # the signal, then the one going ex
     assert len(news.stock_news(conn, "MHOT")) == 30
     f.asked.clear()
     news.update(conn, first=["COMI"], budget_s=60, fetcher=f)
-    assert not [u for u, _ in f.asked if u.endswith("/news/2")]            # page 1 had nothing new: no need
+    assert not [u for u, _ in f.asked if "/news/all/1/" in u]          # page 0 had nothing new: no need
 
 
-def test_a_stock_page_mubasher_cant_show_goes_to_the_back_instead_of_stopping_the_run(tmp_path):
+def test_a_stock_mubasher_cant_show_goes_to_the_back_instead_of_stopping_the_run(tmp_path):
     """From 29 Sep 2026 three never-read stocks whose pages are always a 500 came first and stopped every run."""
     conn = _market(tmp_path)
-    broken = Resp("<html>error</html>", 500)
-    f = FakeFetcher({"corporate-actions": {"rows": [], "numberOfPages": 1}, "news-headlines": _tv([]),
-                     "ABUK/news": broken, "COMI/news": broken,
-                     "english.mubasher.info/markets": "<html>no news</html>", "www.mubasher.info/markets": MUBASHER_PAGE})
+    broken = {"status": 500, "message": "Company Details: Mix interaction attempt failed", "data": None}
+    f = FakeFetcher({"corporate-action": _actions([]), "news-headlines": _tv([]), "lookup/companyProfiles": IDS,
+                     "tadawuly/news/all/": lambda p: broken if p["companyId"] in (1, 3) else _feed({"content": []})})
     res = news.update(conn, budget_s=60, fetcher=f)
     assert "Mubasher stock pages" not in res["failed"] and res["stocks"] == 1           # MHOT was read
     checked = json.loads(db.get_meta(conn, "news_checked"))
     assert all("mubasher" in checked[s] for s in ("ABUK", "COMI", "MHOT"))            # all to the back of the queue
-    monkey = FakeFetcher({"corporate-actions": {"rows": [], "numberOfPages": 1}, "news-headlines": _tv([]),
-                          "/markets/EGX/stocks/": broken, "english.mubasher.info": "<html>no news</html>",
-                          "www.mubasher.info": "<html>no news</html>"})
+    monkey = FakeFetcher({"corporate-action": _actions([]), "news-headlines": _tv([]), "lookup/companyProfiles": IDS,
+                          "tadawuly/news/all/": broken})
     news.BROKEN_RUN, before = 2, news.BROKEN_RUN
-    try:                                                                                # every page an error: down
+    try:                                                                                # every stock an error: down
         assert "Mubasher stock pages" in news.update(conn, budget_s=60, fetcher=monkey)["failed"]
     finally:
         news.BROKEN_RUN = before
+    down = FakeFetcher({"news-headlines": _tv([])})                                     # no answer at all
+    assert "Mubasher stock pages" in news.update(conn, budget_s=60, fetcher=down)["failed"]
 
 
 def test_cautions_for_a_buyer(tmp_path):
@@ -249,12 +269,11 @@ def test_pages_messages_and_the_site_show_the_news(tmp_path, cfg):
     conn = _market(tmp_path)
     today = date.today()
     db.set_meta(conn, "scan_data_date", today.isoformat())
-    day = lambda n: (today + timedelta(days=n)).strftime("%d %B %Y")
-    rows = [_ca("MHOT", "Cash Dividends", day(-11), day(15)), _ca("ABUK", "Bonus Shares Distribution", day(-200), day(9))]
-    news.save_corporate_actions(conn, news.fetch_corporate_actions(
-        FakeFetcher({"corporate-actions": {"rows": rows, "numberOfPages": 1}}), 1))
-    today = MUBASHER_PAGE.replace("24 سبتمبر 11:25 ص", datetime.now().strftime("%d %B %I:%M %p"))   # stays recent
-    news.save_news(conn, news.parse_mubasher(today, "ar", datetime.now()), "COMI")
+    day = lambda n: (today + timedelta(days=n)).isoformat()
+    rows = [_ca("MHOT", "Cash Dividend", day(-11), day(15)), _ca("ABUK", "Bonus Shares", day(-200), day(9))]
+    news.save_corporate_actions(conn, news.fetch_corporate_actions(FakeFetcher({"corporate-action": _actions(rows)}), 1))
+    now_ms = datetime.now().timestamp() * 1000                                          # stays recent
+    news.save_news(conn, news.parse_api_news([_news(4676348, '"CIB" يمول توسعات', ts=now_ms)]), "COMI")
     news.save_news(conn, [{"id": "m:1", "source": "alborsa", "lang": "ar", "published": news._iso(datetime.now()),
                            "title": "البورصة تربح 10 مليارات جنيه", "url": "https://alborsa/1"}])
     d = views.Data(conn, cfg, views.Cache())

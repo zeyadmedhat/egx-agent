@@ -1,4 +1,4 @@
-"""Each company's free float from two owners lists: Mubasher's (the stock's profile page) and Arab Finance's ("major
+"""Each company's free float from two owners lists: Mubasher's (its major-shareholders list) and Arab Finance's ("major
 shareholders, from the latest disclosure"), each 100% minus the big holders. TradingView's free float
 (data/dividends.py) is the fallback.
 
@@ -12,7 +12,8 @@ a list without a single big holder says nothing (it would make a company 100% fr
 Neither groups family members or related companies that each hold under 5% (El Sewedy's family, about 78%), so a
 few companies' real float is lower than shown.
 
-Mubasher's robots.txt asks for 5 seconds between pages: BUDGET stocks a run, each again after REFRESH_DAYS.
+Mubasher's list is one request for the whole market; Arab Finance is one page a stock, 5 seconds apart: BUDGET
+stocks a run, each again after REFRESH_DAYS.
 
 Each new list is compared with the one before it (save, owner_moves): a big owner who bought, sold, appeared or left
 the list goes into owner_changes, shown on the stock page and, for the stocks you hold, on Home and in Telegram.
@@ -25,11 +26,11 @@ import sqlite3
 import time
 from datetime import datetime, timedelta
 
-from .news import BROKEN, MUBASHER, Fetcher
+from .news import API, Fetcher, api
 
 ARAB_FINANCE = "https://www.arabfinance.com/en/home/companyprofileoverview"   # robots.txt allows it, no delay asked
 
-BUDGET = 12                  # stocks a run (a minute at Mubasher's 5 seconds a page)
+BUDGET = 12                  # stocks a run (a minute of Arab Finance's pages)
 REFRESH_DAYS = 30            # owners change rarely
 BIG = 5.0                    # a holder of this % or more isn't free float
 AGREE = 5.0                  # points apart that still count as the same free float
@@ -37,14 +38,21 @@ MOVE_MIN = 1.0               # an owner below this % on both lists isn't worth a
 MOVE = 0.5                   # points a stake must move to count; less is the lists' rounding
 
 
-def parse(page: str) -> list[tuple[str, float]]:
-    """The holders and their % from a profile page's Ownership list ([] when it has none)."""
-    i = page.find(">Ownership<")
-    if i < 0:
-        return []
-    part = page[i:page.find("Management", i)]
-    txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "|", part))
-    return [(n.strip(" |"), float(p)) for n, p in re.findall(r"\|([^|()]{2,120}?)\|\s*\|?\s*\(\|?([\d.]+)%", txt)]
+def fetch_owners(f: Fetcher) -> dict[str, list[tuple[str, float]]]:
+    """Every EGX company's holders and their % from Mubasher's major-shareholders list (the whole market in one
+    request). Raises when it can't be read or comes back empty, so a bad read never wipes the stored lists (from
+    13 Nov 2026 the old profile pages came back without the list, and 235 stocks' lists were stored empty)."""
+    out: dict[str, list[tuple[str, float]]] = {}
+    for page in range(20):
+        data = api(f, "tadawuly/countries/major-shareholders", page=page, size=5000)
+        for x in data.get("majorShareHolders") or []:
+            if x.get("symbol") and x.get("holder") and x.get("current") is not None:
+                out.setdefault(x["symbol"], []).append((x["holder"].strip(), float(x["current"])))
+        if not data.get("hasNext"):
+            break
+    if not out:
+        raise RuntimeError("Mubasher's owners list came back empty")
+    return out
 
 
 def parse_af(page: str) -> list[tuple[str, float]]:
@@ -71,13 +79,13 @@ def update(conn: sqlite3.Connection, symbols: list[str], budget: int = BUDGET, f
     since = (datetime.now() - timedelta(days=REFRESH_DAYS)).isoformat(timespec="seconds")
     seen = {r[0]: r[1] for r in conn.execute("SELECT symbol, updated FROM ownership")}
     due = sorted((s for s in symbols if seen.get(s, "") < since), key=lambda s: seen.get(s, ""))[:budget]
+    if not due:
+        return 0
     f = f or Fetcher()
-    f.last.setdefault(MUBASHER["en"].split("/")[2], time.monotonic())    # the news step may have just read it
+    f.last.setdefault(API.split("/")[2], time.monotonic())    # the news step may have just read it
+    mub = fetch_owners(f)               # refused or down: stop, and don't mark any as read
     for sym in due:
-        r = f.get(f"{MUBASHER['en']}/markets/EGX/stocks/{sym}/profile")
-        if r.status_code not in BROKEN:
-            r.raise_for_status()        # refused or down: stop, and don't mark the rest as read
-        holders = parse(r.text) if r.status_code == 200 else []      # a page Mubasher can't show: next month
+        holders = mub.get(sym, [])      # not on Mubasher's list: none it knows of
         try:
             a = f.get(ARAB_FINANCE, params={"key": sym}, headers={"X-Requested-With": "XMLHttpRequest"})
             af = parse_af(a.text) if a.status_code == 200 else None

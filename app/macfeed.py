@@ -5,7 +5,7 @@ token, which only the Mac and the website's secrets know) and puts it on the rep
 website's run downloads it (.github/workflows/site.yml) and adds what's new: more stocks' news than its own rotation
 reaches, and the owners lists, which it then leaves to the Mac while the file is under news.MAC_FRESH old.
 (Built in Oct 2026 when Mubasher's stock pages seemed to refuse GitHub; it was a few broken pages stopping the
-queue, see news.BROKEN. The website reads the stock news itself too.)
+queue, see news.BROKEN_RUN. The website reads the stock news itself too.)
 
     python -m app.macfeed send                                     # on the Mac (app/daily.py does it)
     python -m app.macfeed apply --file _macfeed/mubasher.egxm      # the website's run (app/site_daily.py does it)
