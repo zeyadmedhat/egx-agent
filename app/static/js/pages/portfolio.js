@@ -1111,11 +1111,67 @@ function HeldCheck({ r, p }) {
     : html`<span class="warn">${t('Already in My Portfolio: you paid {a} EGP on the picture, {b} EGP here. Fix it with Sell or edit.', { a: fmt.int(r.cost), b: fmt.int(here) })}</span>`;
 }
 
+// Two screenshots of one Orders list overlap: the rows at the end of one are the first rows of the next.
+const sameOrder = (x, y) => x.symbol === y.symbol && x.side === y.side && x.price === y.price && x.value === y.value;
+const overlap = (a, b) => {
+  for (let k = Math.min(a.length, b.length); k > 0; k -= 1) if (a.slice(-k).every((x, i) => sameOrder(x, b[i]))) return k;
+  return 0;
+};
+const mergeOrders = lists => lists.filter(l => l.length).reduce((a, b) => {
+  const ab = overlap(a, b), ba = overlap(b, a);
+  return ba > ab ? [...b, ...a.slice(ba)] : [...a, ...b.slice(ab)];
+}, []);
+const addDaysIso = (day, n) => { const d = new Date(`${day}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+// A buy or sale you already logged: the same stock, side and shares within 10 days.
+const loggedAs = (o, data) => ((data.wallet && data.wallet.moves) || []).find(m => m.kind === o.side && m.symbol === o.symbol
+  && m.shares === parseInt(o.shares, 10) && m.date >= addDaysIso(o.date, -10) && m.date <= addDaysIso(o.date, 10));
+
+// An Orders screen (newest first): each fulfilled order is a buy or a sale to log, checked against what you hold, in
+// the order they happened (the oldest first), and against the buys and sales you already logged.
+function orderNotes(orders, data) {
+  const have = new Map(data.positions.map(p => [p.symbol, p.shares]));
+  const notes = {};
+  for (const o of [...orders].reverse()) {
+    const n = parseInt(o.shares, 10) || 0, had = have.get(o.symbol) || 0, dup = loggedAs(o, data);
+    if (o.status !== 'fulfilled') { notes[o.id] = { text: t('Not fulfilled: skipped.') }; continue; }
+    if (!o.on) { notes[o.id] = dup ? { warn: true, text: t('Already logged on {d}.', { d: fmt.date(dup.date) }) } : { text: '' }; continue; }
+    if (o.side === 'buy') {
+      notes[o.id] = { text: had ? t('Adds to your {a} shares: {b} after it.', { a: fmt.int(had), b: fmt.int(had + n) }) : t('New position') };
+      have.set(o.symbol, had + n);
+    } else {
+      notes[o.id] = had >= n
+        ? { text: had === n ? t('Sells all your {a} shares.', { a: fmt.int(had) }) : t('Sells {n} of your {a} shares.', { n: fmt.int(n), a: fmt.int(had) }) }
+        : { warn: true, block: true, text: t("You hold {a} shares, so {n} can't be sold. Log the buy first.", { a: fmt.int(had), n: fmt.int(n) }) };
+      if (had >= n) have.set(o.symbol, had - n);
+    }
+    if (dup) notes[o.id] = { warn: true, text: `${t('Already logged on {d}.', { d: fmt.date(dup.date) })} ${notes[o.id].text}` };
+  }
+  return notes;
+}
+
+function OrderRows({ orders, notes, edit, ok }) {
+  return html`<div class="table-wrap" style="margin-top:12px"><table class="table import-table">
+    <thead><tr><th></th><th>${t('Stock')}</th><th class="r">${t('Shares')}</th><th class="r">${t('Price')}</th></tr></thead>
+    <tbody>${orders.map(o => html`<tr key=${o.id} class="import-row">
+      <td><input type="checkbox" checked=${o.on && !(notes[o.id] && notes[o.id].block)} disabled=${!ok(o) || (notes[o.id] && notes[o.id].block)} onChange=${edit(o.id, 'on')}
+        aria-label=${t('Add {sym}', { sym: o.symbol })} /></td>
+      <td><span class=${cls('badge', o.side === 'buy' ? 'ok' : 'bad')}>${t(o.side === 'buy' ? 'Buy' : 'Sell')}</span>
+        <input class="input sm" value=${o.symbol} onInput=${edit(o.id, 'symbol')} style="width:68px;margin-top:4px" /></td>
+      <td class="r"><input class="input sm" type="number" min="1" step="1" value=${o.shares} onInput=${edit(o.id, 'shares')} style="width:72px" /></td>
+      <td class="r"><input class="input sm" type="number" min="0.001" step="any" value=${o.price} onInput=${edit(o.id, 'price')} style="width:72px" />
+        <div class="faint num" style="font-size:11.5px">${fmt.int(o.value)}</div></td>
+      </tr><tr key=${`${o.id}n`} class="import-note"><td></td><td colspan="3" style="font-size:12px">
+        ${o.on && html`<div class="import-date"><span class="muted">${t(o.side === 'buy' ? 'Bought on' : 'Sold on')}</span>
+          <${DateInput} small value=${o.date} onInput=${edit(o.id, 'date')} /></div>`}
+        ${notes[o.id] && notes[o.id].text && html`<span class=${notes[o.id].warn ? 'warn' : 'faint'}>${notes[o.id].text}</span>`}</td></tr>`)}</tbody></table></div>`;
+}
+
 function ImportPanel({ data }) {
   const stocks = useStore(s => s.stocks) || [];
   const [linked, setLinked] = useState(null);
   const [busy, setBusy] = useState(false);
   const [rows, setRows] = useState(null);
+  const [orders, setOrders] = useState(null);
   useEffect(() => { import('../local/api.js').then(m => setLinked(m.botStatus() === 'linked')); }, []);
   if (linked === null) return null;
   if (!linked) {
@@ -1125,13 +1181,25 @@ function ImportPanel({ data }) {
   const held = sym => data.positions.find(p => p.symbol === sym);
   const known = sym => stocks.some(s => s.symbol === sym);
   const pickFile = async e => {
-    const file = e.target.files && e.target.files[0];
+    const files = [...(e.target.files || [])].sort((a, b) => a.name.localeCompare(b.name));
     e.target.value = '';
-    if (!file) return;
-    setBusy(true); setRows(null);
+    if (!files.length) return;
+    setBusy(true); setRows(null); setOrders(null);
     try {
       const m = await import('../local/api.js');
-      const got = await m.readScreenshot(await shrink(file));
+      const all = [];
+      for (const file of files) all.push(await m.readScreenshot(await shrink(file)));    // one at a time: 20 a day
+      const got = { holdings: all.flatMap(x => x.holdings || []) };
+      const ord = mergeOrders(all.map(x => x.orders || []));
+      if (ord.length) {
+        const day = lastSession();
+        setOrders(ord.map((o, i) => {
+          const r = { id: i, symbol: matchStock(stocks, o), side: o.side, price: String(o.price), value: o.value,
+            shares: String(Math.round(o.value / o.price)), status: o.status, date: o.date || day };
+          return { ...r, on: r.status === 'fulfilled' && known(r.symbol) && !loggedAs(r, data) };
+        }));
+      }
+      if (!got.holdings.length && ord.length) return;
       const syms = got.holdings.map(h => matchStock(stocks, h));
       const ask = [...new Set(syms.filter(known))].join(',');
       const q = ask ? await api(`/quotes?s=${encodeURIComponent(ask)}`).catch(() => ({})) : {};
@@ -1160,8 +1228,38 @@ function ImportPanel({ data }) {
     return { ...r, [k]: v, ...(k === 'shares' ? { est: false } : {}),
       ...(k === 'shares' && r.cost && n >= 1 ? { price: String(+(r.cost / n).toFixed(4)) } : {}) };
   }));
-  const ok = r => known(r.symbol) && parseInt(r.shares, 10) >= 1 && parseFloat(r.price) > 0;
+  const ok = r => known(r.symbol) && parseInt(r.shares, 10) >= 1 && parseFloat(r.price) > 0 && (!r.status || r.status === 'fulfilled');
   const chosen = (rows || []).filter(r => r.on && ok(r));
+  const editOrder = (id, k) => e => setOrders(os => os.map(o => (o.id !== id ? o
+    : { ...o, [k]: k === 'on' ? e.target.checked : k === 'symbol' ? e.target.value.toUpperCase().trim() : e.target.value })));
+  const notes = orders ? orderNotes(orders, data) : {};
+  const pickedOrders = (orders || []).filter(o => o.on && ok(o) && !(notes[o.id] && notes[o.id].block));
+  // The oldest first, as they happened: a buy before the sale of the same shares. A sale needs the position's id, so
+  // the positions are read again after each change.
+  const addOrders = async () => {
+    setBusy(true);
+    let done = 0;
+    for (const o of [...pickedOrders].reverse()) {
+      try {
+        const body = { date: o.date, price: parseFloat(o.price), shares: parseInt(o.shares, 10) };
+        if (o.side === 'buy') {
+          await api('/portfolio/buy', { method: 'POST', body: { ...body, symbol: o.symbol, stop: null, notes: t('Added from a screenshot') } });
+        } else {
+          const pos = (await api('/portfolio')).positions.find(p => p.symbol === o.symbol);
+          if (!pos) throw new Error(t('No open position to sell.'));
+          await api('/portfolio/sell', { method: 'POST', body: { ...body, trade_id: pos.id, reason: 'Other / my decision' } });
+        }
+        done += 1;
+        setOrders(os => os.filter(x => x.id !== o.id));
+      } catch (err) {
+        toast(`${o.symbol}: ${err.message}`, 'error', 9000);
+        break;                                     // later orders may depend on this one
+      }
+    }
+    setBusy(false);
+    setOrders(os => (os && os.some(x => x.status === 'fulfilled') ? os : null));
+    if (done) { toast(t('Logged {n} orders.', { n: done })); refreshAll(); }
+  };
   const add = async () => {
     setBusy(true);
     let done = 0;
@@ -1181,9 +1279,16 @@ function ImportPanel({ data }) {
   };
   return html`<div class="import-panel">
     <p class="muted" style="font-size:13px">${t('Take a screenshot of your holdings in your broker\'s app (Thndr\'s home screen works). Pick it here. The bot reads every stock on it with Cloudflare\'s free AI (about 15 seconds). Each stock\'s value and profit/loss give what you paid, fees in. The picture isn\'t kept. Check every number before adding. The reader can make mistakes.')}</p>
+    <p class="muted" style="font-size:13px;margin-top:6px">${t("Or Thndr's Orders screen: each buy and sale fills in. Pick several screenshots of a long list together.")}</p>
     <label class=${cls('btn', busy && 'disabled')} style="margin-top:10px"><${Icon} name="plus" />
-      ${busy && !rows ? t('Reading the picture…') : t('Pick a screenshot')}
-      <input type="file" accept="image/*" hidden disabled=${busy} onChange=${pickFile} /></label>
+      ${busy && !rows && !orders ? t('Reading the picture…') : t('Pick a screenshot')}
+      <input type="file" accept="image/*" multiple hidden disabled=${busy} onChange=${pickFile} /></label>
+    ${orders && html`<${OrderRows} orders=${orders} notes=${notes} edit=${editOrder} ok=${ok} />
+      <div class="row" style="margin-top:12px;gap:12px;flex-wrap:wrap;align-items:center">
+        <span class="faint" style="flex:1;min-width:220px;font-size:12.5px">${t("Thndr's Orders list shows no dates: set each order's date. Fees are worked out for you.")}</span>
+        <button class="btn primary" disabled=${busy || !pickedOrders.length} onClick=${addOrders}>
+          ${t('Log {n} orders', { n: pickedOrders.length })}</button>
+      </div>`}
     ${rows && (rows.length ? html`
       <div class="table-wrap" style="margin-top:12px"><table class="table import-table">
         <thead><tr><th></th><th>${t('Stock')}</th><th class="r">${t('Shares')}</th><th class="r">${t('Average cost')}</th></tr></thead>

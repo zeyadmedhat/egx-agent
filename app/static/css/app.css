@@ -860,6 +860,7 @@ kbd { font: 600 11px var(--mono); color: var(--text-3); border: 1px solid var(--
   .chart-box { height: 520px; }
 }
 @media (max-width: 520px) {
+  .import-table th, .import-table td { padding-left: 5px; padding-right: 5px; }
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .kpi { padding: 12px 14px; }
   .kpi .k-value { font-size: 18px; }

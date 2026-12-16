@@ -866,7 +866,12 @@ const READ_PROMPT = "This is a screenshot of a stock broker app on the Egyptian 
   "loss (red, a down arrow or a minus sign), or null}]}. In Thndr's list of stocks, the large amount beside each " +
   "stock is its market value and the amount under it is its profit or loss; that list shows no share count or " +
   "price, so give null for those. Plain numbers, without commas, currency or %. Not holdings: totals such as net " +
-  "worth, wallet, cash, stocks total or clouds. If it shows no holdings, answer {\"holdings\": []}."
+  "worth, wallet, cash, stocks total or clouds. If it shows no holdings, answer {\"holdings\": []}. " +
+  "If instead it is a list of orders (each row a Buy or Sell order, such as \"Sell Limit @1.74\", with a total amount " +
+  "and a status such as Fulfilled, Cancelled, Pending or Partially filled), answer {\"orders\": [{\"symbol\": the " +
+  "ticker, \"side\": \"buy\" or \"sell\", \"price\": the price after @, \"value\": the order's total amount, \"status\": " +
+  "\"fulfilled\", \"cancelled\", \"pending\" or \"partial\", \"date\": its date as YYYY-MM-DD if one is shown, else " +
+  "null}]}, every row in the order shown (newest first)."
 
 // The model's answer, checked: at most 40 rows, each with a share count or a market value; anything odd becomes null.
 export function parseHoldings(text) {
@@ -883,6 +888,25 @@ export function parseHoldings(text) {
     name: typeof h.name === "string" ? h.name.trim().slice(0, 80) : null,
     shares: num(h.shares), avg_price: num(h.avg_price), last: num(h.last), value: num(h.value), pnl: signed(h.pnl),
   })).filter(h => (h.shares || h.value) && (h.symbol || h.name))
+}
+
+// An Orders screen (Thndr's: symbol, "Buy Limit @6.95", the total and its status), newest first; the website works
+// out the shares (total ÷ price). At most 60 rows; a row without a symbol, side, price or total is dropped.
+export function parseOrders(text) {
+  const m = /\{[\s\S]*\}/.exec(String(text || ""))
+  let got
+  try { got = JSON.parse(m ? m[0] : "") } catch { return [] }
+  const num = v => {
+    const x = typeof v === "string" ? Number(v.replace(/[,\s@]|EGP|ج\.?م/gi, "")) : v
+    return typeof x === "number" && Number.isFinite(x) && x > 0 ? x : null
+  }
+  return (Array.isArray(got && got.orders) ? got.orders : []).slice(0, 60).map(o => ({
+    symbol: typeof o.symbol === "string" && /^[A-Za-z0-9_]{2,12}$/.test(o.symbol.trim()) ? o.symbol.trim().toUpperCase() : null,
+    side: /sell/i.test(o.side) ? "sell" : /buy/i.test(o.side) ? "buy" : null,
+    price: num(o.price), value: num(o.value),
+    status: ["fulfilled", "cancelled", "pending", "partial"].find(s => String(o.status || "").toLowerCase().startsWith(s.slice(0, 4))) || "fulfilled",
+    date: typeof o.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(o.date) ? o.date : null,
+  })).filter(o => o.symbol && o.side && o.price && o.value)
 }
 
 // ------------------------------------------------------------------ on-time scans
@@ -1276,7 +1300,7 @@ export class Bot {
       return json({ error: "Send a PNG or JPEG screenshot." }, 400)
     }
     const got = await this.readImage(cid, image)
-    return got.error ? json({ error: got.error }, got.status) : json({ holdings: got.holdings })
+    return got.error ? json({ error: got.error }, got.status) : json({ holdings: got.holdings, orders: got.orders })
   }
 
   // The day's limit (shared by the website and pictures sent here), then Cloudflare's AI: {holdings} or {error, status}.
@@ -1293,7 +1317,7 @@ export class Bot {
       return { error: "The picture reader didn't answer. Try again in a minute.", status: 502 }
     }
     const text = out && (out.response ?? (out.choices && out.choices[0] && out.choices[0].message.content))
-    return { holdings: parseHoldings(text) }
+    return { holdings: parseHoldings(text), orders: parseOrders(text) }
   }
 
   // A screenshot of your broker's holdings sent to the bot: read like the website's import, then checked against your

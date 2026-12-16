@@ -335,6 +335,16 @@ assert.deepEqual(parseHoldings('```json\n{"holdings": [{"symbol": "comi", "name"
   '"avg_price": 81.2, "last": null}, {"symbol": null, "name": null, "shares": 5}, {"symbol": "FWRY", "shares": 0}]}\n```'),
   [{ symbol: "COMI", name: "CIB", shares: 1200, avg_price: 81.2, last: null, value: null, pnl: null }])
 assert.deepEqual(parseHoldings("I can't read that."), [])
+{ // Thndr's Orders screen: side, price and total; the status is kept so the website can skip cancelled ones
+  const { parseOrders } = await import("./bot.js")
+  const got = parseOrders('{"orders": [{"symbol": "kora", "side": "Sell Limit", "price": "@1.74", "value": "39,160.44", ' +
+    '"status": "Fulfilled", "date": null}, {"symbol": "BIOC", "side": "buy", "price": 306.55, "value": 12568.55, ' +
+    '"status": "Cancelled", "date": "2026-12-14"}, {"symbol": "MCRO", "side": "hold", "price": 1.2, "value": 5}, ' +
+    '{"symbol": "POUL", "side": "buy", "price": 0, "value": 5}]}')
+  assert.deepEqual(got, [{ symbol: "KORA", side: "sell", price: 1.74, value: 39160.44, status: "fulfilled", date: null },
+    { symbol: "BIOC", side: "buy", price: 306.55, value: 12568.55, status: "cancelled", date: "2026-12-14" }])
+  assert.deepEqual(parseOrders('{"holdings": []}'), [])
+}
 { // a screenshot against your portfolio, by what you paid (fees in): Thndr's KORA screen, 12,299 at 6.433 a share
   const { shotText } = await import("./bot.js")
   const site = (avg, fees = 0) => ({ positions: [{ symbol: "KORA", shares: 12299, avg, fees }] })
